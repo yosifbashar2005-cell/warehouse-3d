@@ -1292,11 +1292,15 @@ function formatDate(iso) {
     });
 }
 
+let liveSyncChannel = null;
+
 async function logAudit(actionType, data) {
     try {
         const actor = currentUser ? currentUser.display_name : 'النظام';
+        const actorUsername = currentUser ? currentUser.username : '';
         const baseDetails = data.details || '';
         const finalDetails = baseDetails.includes('بواسطة:') ? baseDetails : `${baseDetails} — بواسطة: ${actor}`;
+
         await supabaseClient.from('audit_logs').insert([{
             action_type: actionType,
             tracking_number: data.tracking_number || '',
@@ -1307,11 +1311,25 @@ async function logAudit(actionType, data) {
             to_shelf: data.to_shelf || '',
             details: finalDetails
         }]);
+
+        // بث فوري لجميع المتصلين في نفس اللحظة (بدون انتظار أو رفرش)
+        if (liveSyncChannel) {
+            liveSyncChannel.send({
+                type: 'broadcast',
+                event: 'warehouse_action',
+                payload: {
+                    actor,
+                    actorUsername,
+                    actionType,
+                    pkgCode: data.pkg_code || data.tracking_number || '',
+                    toShelf: data.to_shelf || data.from_shelf || ''
+                }
+            });
+        }
     } catch (err) {
         console.error('Audit log error:', err);
     }
 }
-
 
 async function fetchAllData() {
     try {
@@ -1337,10 +1355,15 @@ async function fetchAllData() {
         syncDot.classList.add('online');
         syncDot.title = 'متصل بقاعدة البيانات (مزامنة لحظية)';
 
+        // تحديث المشهد الـ 3D وجميع النوافذ المفتوحة تلقائياً بدون رفرش
         syncCargo3D();
         if (currentShelfId && !shelfDrawer.classList.contains('hidden')) renderDrawerList();
         if (!auditModal.classList.contains('hidden')) renderAuditList();
         if (!archiveModal.classList.contains('hidden')) renderArchiveList();
+        if (typeof storageModal !== 'undefined' && !storageModal.classList.contains('hidden')) updateStorageStats();
+        if (searchInput && searchInput.value.trim()) {
+            searchInput.dispatchEvent(new Event('input'));
+        }
     } catch (err) {
         console.error('Supabase fetch error:', err);
         syncDot.classList.remove('online');
@@ -1350,14 +1373,34 @@ async function fetchAllData() {
 }
 
 function setupRealtime() {
-    supabaseClient
+    if (liveSyncChannel) supabaseClient.removeChannel(liveSyncChannel);
+
+    let syncDebounce = null;
+    const triggerInstantSync = () => {
+        clearTimeout(syncDebounce);
+        syncDebounce = setTimeout(() => fetchAllData(), 150);
+    };
+
+    liveSyncChannel = supabaseClient
         .channel('warehouse-live-sync')
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'shipments' }, () => fetchAllData())
-        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'audit_logs' }, () => fetchAllData())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'shipments' }, triggerInstantSync)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'audit_logs' }, triggerInstantSync)
+        .on('broadcast', { event: 'warehouse_action' }, ({ payload }) => {
+            triggerInstantSync();
+            // إظهار إشعار فوري لبقية الموظفين بما فعله زميلهم الآن
+            if (payload && (!currentUser || payload.actorUsername !== currentUser.username)) {
+                const shelfTxt = payload.toShelf ? ` (${payload.toShelf})` : '';
+                showToast(`🔔 ${payload.actor}: ${payload.actionType} ${payload.pkgCode}${shelfTxt}`, 'info');
+            }
+        })
         .subscribe((status) => {
-            if (status === 'SUBSCRIBED') syncDot.classList.add('online');
+            if (status === 'SUBSCRIBED') {
+                syncDot.classList.remove('offline');
+                syncDot.classList.add('online');
+            }
         });
 }
+
 
 function syncCargo3D() {
     let occupiedCount = 0;
