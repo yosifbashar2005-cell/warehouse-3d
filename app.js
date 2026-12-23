@@ -456,6 +456,8 @@ function createACUnit(x, y, z, rotY) {
     scene.add(ac);
 }
 
+const warehouseDoors = [];
+
 function createDoor(x, y, z, rotY, isAluminum = false) {
     const doorGroup = new THREE.Group();
     doorGroup.position.set(x, y, z);
@@ -470,9 +472,7 @@ function createDoor(x, y, z, rotY, isAluminum = false) {
         roughness: isAluminum ? 0.3 : 0.65
     });
 
-    const panel = new THREE.Mesh(new THREE.BoxGeometry(1.0, 2.2, 0.22), panelMat);
-    doorGroup.add(panel);
-
+    // الإطار الثابت للباب
     const topFrame = new THREE.Mesh(new THREE.BoxGeometry(1.14, 0.12, 0.26), frameMat);
     topFrame.position.y = 1.15;
     doorGroup.add(topFrame);
@@ -485,17 +485,33 @@ function createDoor(x, y, z, rotY, isAluminum = false) {
     rightFrame.position.x = 0.53;
     doorGroup.add(rightFrame);
 
+    // مفصل دوران ضلفة الباب (Pivot) لكي يفتح ويغلق بشكل واقعي
+    const hingePivot = new THREE.Group();
+    hingePivot.position.set(-0.49, 0, 0);
+
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(0.98, 2.2, 0.16), panelMat);
+    panel.position.set(0.49, 0, 0);
+    hingePivot.add(panel);
+
     const handleMat = new THREE.MeshStandardMaterial({ color: 0xd4d4d8, metalness: 0.85, roughness: 0.2 });
     const handleFront = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.03, 0.08), handleMat);
-    handleFront.position.set(0.35, -0.05, 0.14);
-    doorGroup.add(handleFront);
+    handleFront.position.set(0.84, -0.05, 0.11);
+    hingePivot.add(handleFront);
 
     const handleBack = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.03, 0.08), handleMat);
-    handleBack.position.set(0.35, -0.05, -0.14);
-    doorGroup.add(handleBack);
+    handleBack.position.set(0.84, -0.05, -0.11);
+    hingePivot.add(handleBack);
 
+    doorGroup.add(hingePivot);
     scene.add(doorGroup);
+
+    warehouseDoors.push({
+        pivot: hingePivot,
+        worldPos: new THREE.Vector3(x, 0, z),
+        currentAngle: 0
+    });
 }
+
 
 function createCeilingLight(x, y, z) {
     const lamp = new THREE.Mesh(
@@ -1674,18 +1690,32 @@ function copyWhatsAppMessage(items, clientName, clientCode) {
 }
 
 function renderDrawerList() {
-    const items = shipments.filter(s => s.shelf_id === currentShelfId);
-    const totals = calculateUniqueTotals(items);
+    const rawItems = shipments.filter(s => s.shelf_id === currentShelfId);
+    const totals = calculateUniqueTotals(rawItems);
 
-    drawerCount.textContent = items.length;
+    drawerCount.textContent = rawItems.length;
     drawerWeight.textContent = `${totals.totalWeight.toFixed(2)} kg`;
     drawerCbm.textContent = `${totals.totalCbm.toFixed(4)} CBM`;
     shelfShipmentsList.innerHTML = '';
 
-    if (items.length === 0) {
+    if (rawItems.length === 0) {
         shelfShipmentsList.innerHTML = '<div class="empty-msg">الطابق فارغ حالياً</div>';
         return;
     }
+
+    const q = (document.getElementById('search-input')?.value || '').trim().toLowerCase();
+    const isMatch = (item) => {
+        if (!q || ALL_SHELVES.map(x => x.toLowerCase()).includes(q)) return false;
+        return (
+            (item.client_name && item.client_name.toLowerCase().includes(q)) ||
+            (item.client_code && item.client_code.toLowerCase().includes(q)) ||
+            (item.tracking_number && item.tracking_number.toLowerCase().includes(q)) ||
+            (item.pkg_code && item.pkg_code.toLowerCase().includes(q))
+        );
+    };
+
+    // وضع الطرود المطابقة للبحث في أعلى القائمة تلقائياً
+    const items = [...rawItems].sort((a, b) => Number(isMatch(b)) - Number(isMatch(a)));
 
     items.forEach(item => {
         const aging = isAging(item.created_at);
@@ -1693,12 +1723,14 @@ function renderDrawerList() {
         const isDeep = item.notes && (item.notes.includes('الوضع العميق') || item.notes.includes('استخراج عميق'));
         const isUnknown = (item.tracking_number || '').startsWith('UNKNOWN-') || (item.notes && item.notes.includes('غير معلوم'));
         const isReturned = item.packaging_type === 'راجع' || (item.notes && item.notes.includes('راجع للمخزن'));
+        const matched = isMatch(item);
 
         const card = document.createElement('div');
-        card.className = `shipment-card ${aging ? 'aging' : ''}`;
+        card.className = `shipment-card ${aging ? 'aging' : ''} ${matched ? 'search-match' : ''}`;
         card.innerHTML = `
             <div class="shipment-top-row">
                 <div class="shipment-code">${item.pkg_code || item.tracking_number}</div>
+                ${matched ? `<span class="badge-match">مطابق للبحث</span>` : ''}
                 ${isReturned ? `<span class="badge-returned">راجع للمخزن</span>` : ''}
                 ${isUnknown ? `<span class="badge-unknown">غير معلوم</span>` : ''}
                 ${isDeep ? `<span class="badge-deep">أُدخلت بالوضع العميق</span>` : ''}
@@ -1726,6 +1758,7 @@ function renderDrawerList() {
         shelfShipmentsList.appendChild(card);
     });
 }
+
 
 shelfShipmentsList.addEventListener('click', async (e) => {
     const btn = e.target.closest('button[data-action]');
@@ -3651,12 +3684,521 @@ async function initAuthSystem() {
 }
 
 // ==========================================
-// 11. حلقة التشغيل الرئيسية
+// 11. نظام شخصيات Roblox 3D + المشي عبر الأبواب + استوديو الملابس
+// ==========================================
+const DEFAULT_AVATAR = {
+    gender: 'male',
+    skin: '#f5cba7',
+    hairStyle: 'short',
+    hairColor: '#1e293b',
+    shirtColor: '#2563eb',
+    pantsColor: '#1e293b',
+    accessory: 'none'
+};
+
+const AVATAR_PRESETS = {
+    manager: { gender: 'male', skin: '#f5cba7', hairStyle: 'short', hairColor: '#1e293b', shirtColor: '#0f172a', pantsColor: '#0f172a', accessory: 'crown' },
+    worker: { gender: 'male', skin: '#e0ac69', hairStyle: 'helmet', hairColor: '#facc15', shirtColor: '#ea580c', pantsColor: '#1e3a8a', accessory: 'vest' },
+    casual_boy: { gender: 'male', skin: '#f5cba7', hairStyle: 'spiky', hairColor: '#3f2a1d', shirtColor: '#16a34a', pantsColor: '#334155', accessory: 'glasses' },
+    girl_hijab: { gender: 'female', skin: '#fde2c4', hairStyle: 'hijab', hairColor: '#7c3aed', shirtColor: '#ec4899', pantsColor: '#334155', accessory: 'none' },
+    girl_style: { gender: 'female', skin: '#fde2c4', hairStyle: 'ponytail', hairColor: '#4a2c16', shirtColor: '#06b6d4', pantsColor: '#1e293b', accessory: 'headset' }
+};
+
+// إضافة صلاحية إظهار/تخصيص الشخصية 3D إلى قائمة الصلاحيات
+if (!PERM_LABELS.some(p => p.key === 'show_avatar')) {
+   PERM_LABELS.push({ key: 'show_avatar', label: 'إظهار وتخصيص الشخصية' });
+
+}
+
+const activeAvatars = new Map(); // username -> { group, limbs, path, currentZone, configKey, pos }
+let myCurrentZone = 'room1';
+
+// نقاط التنقل عبر الأبواب والممرات لكي تمشي الشخصية بشكل واقعي بدون اختراق الجدران
+const ZONE_NODES = {
+    overview:   { x: 0.8,  z: 1.5 },
+    room1:      { x: 0.8,  z: 0.5 },
+    r1_exit:    { x: -1.5, z: -2.9 },
+    hall_top:   { x: -5.3, z: -2.9 },
+    solar_door: { x: -5.3, z: -1.2 },
+    solarRoom:  { x: -4.8, z: 1.2 },
+    hallway:    { x: -5.8, z: -6.5 },
+    r2_door:    { x: -5.8, z: -10.0 },
+    room2:      { x: -2.0, z: -11.5 },
+    cc_door:    { x: -5.8, z: -15.2 },
+    callcenter: { x: -4.2, z: -17.6 }
+};
+
+const ZONE_GRAPH = {
+    overview:   ['room1'],
+    room1:      ['overview', 'r1_exit'],
+    r1_exit:    ['room1', 'hall_top'],
+    hall_top:   ['r1_exit', 'solar_door', 'hallway'],
+    solar_door: ['hall_top', 'solarRoom'],
+    solarRoom:  ['solar_door'],
+    hallway:    ['hall_top', 'r2_door'],
+    r2_door:    ['hallway', 'room2', 'cc_door'],
+    room2:      ['r2_door'],
+    cc_door:    ['r2_door', 'callcenter'],
+    callcenter: ['cc_door']
+};
+
+function computeZonePath(fromZone, toZone) {
+    if (!ZONE_NODES[fromZone]) fromZone = 'room1';
+    if (!ZONE_NODES[toZone]) toZone = 'room1';
+    if (fromZone === toZone) return [new THREE.Vector3(ZONE_NODES[toZone].x, 0, ZONE_NODES[toZone].z)];
+
+    const queue = [[fromZone]];
+    const visited = new Set([fromZone]);
+    while (queue.length) {
+        const path = queue.shift();
+        const last = path[path.length - 1];
+        if (last === toZone) {
+            return path.slice(1).map(n => new THREE.Vector3(ZONE_NODES[n].x, 0, ZONE_NODES[n].z));
+        }
+        for (const next of (ZONE_GRAPH[last] || [])) {
+            if (!visited.has(next)) {
+                visited.add(next);
+                queue.push([...path, next]);
+            }
+        }
+    }
+    return [new THREE.Vector3(ZONE_NODES[toZone].x, 0, ZONE_NODES[toZone].z)];
+}
+
+function createNameTagSprite(name) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 320;
+    canvas.height = 80;
+    const ctx = canvas.getContext('2d');
+
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.beginPath();
+    ctx.roundRect(10, 12, 300, 56, 26);
+    ctx.fill();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 30px Segoe UI, Tahoma, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(name, 160, 41);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+    const sprite = new THREE.Sprite(mat);
+    sprite.scale.set(1.35, 0.34, 1);
+    sprite.position.set(0, 2.25, 0);
+    return sprite;
+}
+
+function createRobloxFaceTexture(gender) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, 128, 128);
+
+    // عيون روبلوكس الكلاسيكية
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.arc(44, 52, 7, 0, Math.PI * 2);
+    ctx.arc(84, 52, 7, 0, Math.PI * 2);
+    ctx.fill();
+
+    // رموش بسيطة لشخصية البنت
+    if (gender === 'female') {
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(36, 44); ctx.lineTo(31, 40);
+        ctx.moveTo(92, 44); ctx.lineTo(97, 40);
+        ctx.stroke();
+    }
+
+    // ابتسامة
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(64, 68, 18, 0.15 * Math.PI, 0.85 * Math.PI);
+    ctx.stroke();
+
+    return new THREE.CanvasTexture(canvas);
+}
+
+function createRobloxAvatarMesh(displayName, rawCfg) {
+    const cfg = { ...DEFAULT_AVATAR, ...(rawCfg || {}) };
+    const root = new THREE.Group();
+
+    const skinMat = new THREE.MeshStandardMaterial({ color: cfg.skin, roughness: 0.5 });
+    const shirtMat = new THREE.MeshStandardMaterial({ color: cfg.shirtColor, roughness: 0.6 });
+    const pantsMat = new THREE.MeshStandardMaterial({ color: cfg.pantsColor, roughness: 0.7 });
+    const hairMat = new THREE.MeshStandardMaterial({ color: cfg.hairColor, roughness: 0.5 });
+    const shoeMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.8 });
+
+    // الأرجل (بمفاصل للمشي)
+    const leftLegPivot = new THREE.Group();
+    leftLegPivot.position.set(-0.13, 0.65, 0);
+    const lLeg = new THREE.Mesh(new THREE.BoxGeometry(0.21, 0.62, 0.22), pantsMat);
+    lLeg.position.y = -0.31;
+    lLeg.castShadow = true;
+    leftLegPivot.add(lLeg);
+    const lShoe = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.1, 0.26), shoeMat);
+    lShoe.position.set(0, -0.6, 0.02);
+    leftLegPivot.add(lShoe);
+    root.add(leftLegPivot);
+
+    const rightLegPivot = new THREE.Group();
+    rightLegPivot.position.set(0.13, 0.65, 0);
+    const rLeg = new THREE.Mesh(new THREE.BoxGeometry(0.21, 0.62, 0.22), pantsMat);
+    rLeg.position.y = -0.31;
+    rLeg.castShadow = true;
+    rightLegPivot.add(rLeg);
+    const rShoe = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.1, 0.26), shoeMat);
+    rShoe.position.set(0, -0.6, 0.02);
+    rightLegPivot.add(rShoe);
+    root.add(rightLegPivot);
+
+    // الجذع (Torso)
+    const torsoW = cfg.gender === 'female' ? 0.44 : 0.5;
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(torsoW, 0.64, 0.26), shirtMat);
+    torso.position.y = 0.98;
+    torso.castShadow = true;
+    root.add(torso);
+
+    // الأذرع (بمفاصل للمشي)
+    const armOffset = torsoW / 2 + 0.1;
+    const leftArmPivot = new THREE.Group();
+    leftArmPivot.position.set(-armOffset, 1.25, 0);
+    const lArmTop = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.36, 0.18), shirtMat);
+    lArmTop.position.y = -0.18;
+    const lHand = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.22, 0.17), skinMat);
+    lHand.position.y = -0.45;
+    leftArmPivot.add(lArmTop, lHand);
+    root.add(leftArmPivot);
+
+    const rightArmPivot = new THREE.Group();
+    rightArmPivot.position.set(armOffset, 1.25, 0);
+    const rArmTop = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.36, 0.18), shirtMat);
+    rArmTop.position.y = -0.18;
+    const rHand = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.22, 0.17), skinMat);
+    rHand.position.y = -0.45;
+    rightArmPivot.add(rArmTop, rHand);
+    root.add(rightArmPivot);
+
+    // الرأس (أسلوب روبلوكس)
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.42, 0.42), skinMat);
+    head.position.y = 1.54;
+    head.castShadow = true;
+    root.add(head);
+
+    const facePlane = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.36, 0.36),
+        new THREE.MeshBasicMaterial({ map: createRobloxFaceTexture(cfg.gender), transparent: true })
+    );
+    facePlane.position.set(0, 1.54, 0.215);
+    root.add(facePlane);
+
+    // الشعر / الحجاب / القبعة / الخوذة
+    if (cfg.hairStyle === 'short') {
+        const hairTop = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.13, 0.45), hairMat);
+        hairTop.position.set(0, 1.77, 0);
+        const hairBack = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.36, 0.1), hairMat);
+        hairBack.position.set(0, 1.56, -0.19);
+        root.add(hairTop, hairBack);
+    } else if (cfg.hairStyle === 'spiky') {
+        const base = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.12, 0.45), hairMat);
+        base.position.set(0, 1.77, 0);
+        root.add(base);
+        [-0.12, 0, 0.12].forEach(sx => {
+            const spike = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.22, 4), hairMat);
+            spike.position.set(sx, 1.88, 0.05);
+            root.add(spike);
+        });
+    } else if (cfg.hairStyle === 'long' || cfg.hairStyle === 'ponytail') {
+        const top = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.14, 0.46), hairMat);
+        top.position.set(0, 1.77, 0);
+        const back = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.65, 0.14), hairMat);
+        back.position.set(0, 1.42, -0.2);
+        root.add(top, back);
+        if (cfg.hairStyle === 'ponytail') {
+            const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.05, 0.4, 8), hairMat);
+            tail.position.set(0, 1.52, -0.32);
+            tail.rotation.x = 0.35;
+            root.add(tail);
+        }
+    } else if (cfg.hairStyle === 'hijab') {
+        const wrapTop = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.14, 0.48), hairMat);
+        wrapTop.position.set(0, 1.77, 0);
+        const wrapSideL = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.45, 0.46), hairMat);
+        wrapSideL.position.set(-0.22, 1.54, -0.02);
+        const wrapSideR = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.45, 0.46), hairMat);
+        wrapSideR.position.set(0.22, 1.54, -0.02);
+        const wrapBack = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.52, 0.14), hairMat);
+        wrapBack.position.set(0, 1.5, -0.2);
+        const drape = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.18, 0.3), hairMat);
+        drape.position.set(0, 1.3, 0.02);
+        root.add(wrapTop, wrapSideL, wrapSideR, wrapBack, drape);
+    } else if (cfg.hairStyle === 'cap') {
+        const capTop = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.14, 0.46), hairMat);
+        capTop.position.set(0, 1.78, 0);
+        const visor = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.04, 0.26), hairMat);
+        visor.position.set(0, 1.72, 0.28);
+        root.add(capTop, visor);
+    } else if (cfg.hairStyle === 'helmet') {
+        const helmMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.25 });
+        const dome = new THREE.Mesh(new THREE.SphereGeometry(0.28, 16, 12, 0, Math.PI * 2, 0, Math.PI / 2), helmMat);
+        dome.position.set(0, 1.69, 0);
+        const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.04, 16), helmMat);
+        brim.position.set(0, 1.7, 0);
+        root.add(dome, brim);
+    }
+
+    // الإكسسوارات
+    if (cfg.accessory === 'glasses') {
+        const gMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.1, metalness: 0.8 });
+        const lens = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.1, 0.05), gMat);
+        lens.position.set(0, 1.58, 0.22);
+        root.add(lens);
+    } else if (cfg.accessory === 'vest') {
+        const vMat = new THREE.MeshStandardMaterial({ color: 0x84cc16, emissive: 0x4d7c0f, emissiveIntensity: 0.25 });
+        const vest = new THREE.Mesh(new THREE.BoxGeometry(torsoW + 0.04, 0.56, 0.29), vMat);
+        vest.position.y = 0.98;
+        root.add(vest);
+    } else if (cfg.accessory === 'headset') {
+        const hMat = new THREE.MeshStandardMaterial({ color: 0x1e293b });
+        const band = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.025, 8, 20, Math.PI), hMat);
+        band.position.set(0, 1.62, 0);
+        const mic = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 0.22), hMat);
+        mic.position.set(-0.22, 1.48, 0.12);
+        root.add(band, mic);
+    } else if (cfg.accessory === 'crown') {
+        const cMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, metalness: 0.8, roughness: 0.2 });
+        const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.16, 0.14, 6), cMat);
+        crown.position.set(0, 1.9, 0);
+        root.add(crown);
+    }
+
+    // الاسم العائم فوق رأس الشخصية
+    root.add(createNameTagSprite(displayName));
+
+    return {
+        group: root,
+        limbs: { leftLegPivot, rightLegPivot, leftArmPivot, rightArmPivot }
+    };
+}
+
+function syncAvatarsFromPresence(onlineUsers) {
+    const seen = new Set();
+
+    onlineUsers.forEach((u, idx) => {
+        if (u.show_avatar === false) return; // احترام صلاحية إخفاء الشخصية
+        seen.add(u.username);
+
+        const cfgKey = JSON.stringify(u.avatar || DEFAULT_AVATAR) + u.display_name;
+        const targetZone = u.zone || 'room1';
+        let av = activeAvatars.get(u.username);
+
+        if (!av || av.configKey !== cfgKey) {
+            const oldPos = av ? av.group.position.clone() : new THREE.Vector3(
+                (ZONE_NODES[targetZone]?.x || 0.8) + (idx % 3 - 1) * 0.55,
+                0,
+                (ZONE_NODES[targetZone]?.z || 0.5) + Math.floor(idx / 3) * 0.55
+            );
+            if (av) scene.remove(av.group);
+
+            const built = createRobloxAvatarMesh(u.display_name, u.avatar);
+            built.group.position.copy(oldPos);
+            scene.add(built.group);
+
+            av = {
+                group: built.group,
+                limbs: built.limbs,
+                path: [],
+                currentZone: av ? av.currentZone : targetZone,
+                configKey: cfgKey
+            };
+            activeAvatars.set(u.username, av);
+        }
+
+        if (av.currentZone !== targetZone) {
+            const newPath = computeZonePath(av.currentZone, targetZone);
+            // إزاحة بسيطة عند نقطة الوصول لمنع تداخل شخصيتين في نفس المكان
+            if (newPath.length) {
+                const lastPt = newPath[newPath.length - 1];
+                lastPt.x += ((idx % 3) - 1) * 0.45;
+                lastPt.z += Math.floor(idx / 3) * 0.45;
+            }
+            av.path = newPath;
+            av.currentZone = targetZone;
+        }
+    });
+
+    // إزالة شخصيات الموظفين الذين أغلقوا البرنامج
+    activeAvatars.forEach((av, uname) => {
+        if (!seen.has(uname)) {
+            scene.remove(av.group);
+            activeAvatars.delete(uname);
+        }
+    });
+}
+
+// تحديث دالة Presence لإرسال الشخصية والغرفة الحالية مع كل حركة
+const _origSetupPresence = setupPresenceChannel;
+setupPresenceChannel = function() {
+    if (!currentUser) return;
+    if (presenceChannel) supabaseClient.removeChannel(presenceChannel);
+
+    presenceChannel = supabaseClient.channel('warehouse-online-presence', {
+        config: { presence: { key: currentUser.username } }
+    });
+
+    presenceChannel
+        .on('presence', { event: 'sync' }, () => {
+            const state = presenceChannel.presenceState();
+            const users = [];
+            Object.values(state).forEach(arr => {
+                if (arr && arr.length) users.push(arr[0]);
+            });
+
+            document.getElementById('online-count-text').textContent = `${users.length} متصل`;
+            const listEl = document.getElementById('presence-list');
+            listEl.innerHTML = users.length ? '' : '<div class="empty-msg">لا يوجد متصلون</div>';
+
+            users.forEach(u => {
+                const row = document.createElement('div');
+                row.className = 'presence-user-row';
+                row.innerHTML = `
+                    <div class="presence-user-top">
+                        <span class="live-dot"></span>
+                        <span>${u.display_name} ${u.username === currentUser.username ? '(أنت)' : ''}</span>
+                    </div>
+                    <div class="presence-activity">${u.activity || 'متصل الآن'}</div>
+                `;
+                listEl.appendChild(row);
+            });
+
+            syncAvatarsFromPresence(users);
+        })
+        .subscribe(async (status) => {
+            if (status === 'SUBSCRIBED') {
+                await broadcastMyPresence();
+            }
+        });
+};
+
+function broadcastMyPresence() {
+    if (!presenceChannel || !currentUser) return;
+    return presenceChannel.track({
+        username: currentUser.username,
+        display_name: currentUser.display_name,
+        activity: currentActivityText,
+        zone: myCurrentZone,
+        avatar: currentUser.avatar || DEFAULT_AVATAR,
+        show_avatar: hasPerm('show_avatar'),
+        online_at: new Date().toISOString()
+    });
+}
+
+updateMyActivity = function(activityText, newZone = null) {
+    currentActivityText = activityText;
+    if (newZone) myCurrentZone = newZone;
+    broadcastMyPresence();
+};
+
+// ربط أزرار التنقل بين الغرف بتحريك الشخصية عبر الأبواب
+document.querySelectorAll('.nav-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+        const z = btn.dataset.view;
+        updateMyActivity(`ينتقل إلى: ${btn.textContent.trim()}`, z);
+    });
+});
+
+// ربط فتح أي طابق بتحريك الشخصية إلى غرفته
+const _origOpenDrawer2 = openShelfDrawer;
+openShelfDrawer = function(shelfId) {
+    _origOpenDrawer2(shelfId);
+    const entry = shelfRegistry.get(shelfId);
+    const z = entry && entry.room === 'المستودع 2' ? 'room2' : 'room1';
+    updateMyActivity(`يتصفح الطابق ${shelfId}`, z);
+};
+
+// تحديث زر تخصيص الشخصية حسب الصلاحية
+const _origApplyPerms = applyPermissionsUI;
+applyPermissionsUI = function() {
+    _origApplyPerms();
+    const avBtn = document.getElementById('open-avatar-btn');
+    if (avBtn) avBtn.classList.toggle('hidden', !hasPerm('show_avatar'));
+    broadcastMyPresence();
+};
+
+// --- استوديو تخصيص الشخصية وحفظها في Supabase ---
+const avatarModal = document.getElementById('avatar-modal');
+
+function fillAvatarForm(cfg) {
+    const c = { ...DEFAULT_AVATAR, ...(cfg || {}) };
+    document.getElementById('av-gender').value = c.gender;
+    document.getElementById('av-hair-style').value = c.hairStyle;
+    document.getElementById('av-skin').value = c.skin;
+    document.getElementById('av-hair-color').value = c.hairColor;
+    document.getElementById('av-shirt-color').value = c.shirtColor;
+    document.getElementById('av-pants-color').value = c.pantsColor;
+    document.getElementById('av-accessory').value = c.accessory;
+}
+
+document.getElementById('open-avatar-btn').addEventListener('click', () => {
+    fillAvatarForm(currentUser?.avatar);
+    avatarModal.classList.remove('hidden');
+});
+document.getElementById('close-avatar-modal').addEventListener('click', () => avatarModal.classList.add('hidden'));
+document.getElementById('cancel-avatar-btn').addEventListener('click', () => avatarModal.classList.add('hidden'));
+
+document.querySelectorAll('button[data-preset]').forEach(btn => {
+    btn.addEventListener('click', () => {
+        const preset = AVATAR_PRESETS[btn.dataset.preset];
+        if (preset) fillAvatarForm(preset);
+    });
+});
+
+document.getElementById('save-avatar-btn').addEventListener('click', async () => {
+    if (!currentUser) return;
+    const newAvatar = {
+        gender: document.getElementById('av-gender').value,
+        hairStyle: document.getElementById('av-hair-style').value,
+        skin: document.getElementById('av-skin').value,
+        hairColor: document.getElementById('av-hair-color').value,
+        shirtColor: document.getElementById('av-shirt-color').value,
+        pantsColor: document.getElementById('av-pants-color').value,
+        accessory: document.getElementById('av-accessory').value
+    };
+
+    const { error } = await supabaseClient
+        .from('warehouse_users')
+        .update({ avatar: newAvatar })
+        .eq('id', currentUser.id);
+
+    if (error) {
+        showToast('فشل حفظ الشخصية: ' + error.message, 'error');
+        return;
+    }
+
+    currentUser.avatar = newAvatar;
+    await broadcastMyPresence();
+    avatarModal.classList.add('hidden');
+   showToast('تم حفظ وتحديث شخصيتك للجميع!', 'success');
+
+});
+
+// ==========================================
+// 12. حلقة التشغيل الرئيسية (مع تحريك الشخصيات وفتح/إغلاق الأبواب تلقائياً)
 // ==========================================
 const clock = new THREE.Clock();
 
 function animate() {
     requestAnimationFrame(animate);
+    const dt = Math.min(clock.getDelta(), 0.05);
     const t = clock.getElapsedTime();
 
     ceilingFans.forEach(fan => {
@@ -3684,9 +4226,57 @@ function animate() {
         pathCurve.getPointAt(u, pathPulseMesh.position);
     }
 
+    // تحريك شخصيات الموظفين (المشي + تأرجح اليدين والقدمين)
+    const walkSpeed = 3.2;
+    activeAvatars.forEach(av => {
+        if (av.path.length > 0) {
+            const target = av.path[0];
+            const dir = target.clone().sub(av.group.position);
+            dir.y = 0;
+            const dist = dir.length();
+
+            if (dist < 0.12) {
+                av.group.position.x = target.x;
+                av.group.position.z = target.z;
+                av.path.shift();
+            } else {
+                dir.normalize();
+                av.group.position.addScaledVector(dir, walkSpeed * dt);
+                const targetAngle = Math.atan2(dir.x, dir.z);
+                av.group.rotation.y = targetAngle;
+
+                // حركة المشي للأطراف
+                const swing = Math.sin(t * 11) * 0.65;
+                av.limbs.leftLegPivot.rotation.x = swing;
+                av.limbs.rightLegPivot.rotation.x = -swing;
+                av.limbs.leftArmPivot.rotation.x = -swing * 0.8;
+                av.limbs.rightArmPivot.rotation.x = swing * 0.8;
+            }
+        } else {
+            // العودة لوضع الوقوف بهدوء
+            av.limbs.leftLegPivot.rotation.x *= 0.85;
+            av.limbs.rightLegPivot.rotation.x *= 0.85;
+            av.limbs.leftArmPivot.rotation.x *= 0.85;
+            av.limbs.rightArmPivot.rotation.x *= 0.85;
+        }
+    });
+
+    // فتح وإغلاق الأبواب تلقائياً عند اقتراب أو ابتعاد أي شخصية
+    warehouseDoors.forEach(door => {
+        let someoneNear = false;
+        activeAvatars.forEach(av => {
+            const d = Math.hypot(av.group.position.x - door.worldPos.x, av.group.position.z - door.worldPos.z);
+            if (d < 1.85) someoneNear = true;
+        });
+        const targetAngle = someoneNear ? Math.PI * 0.52 : 0;
+        door.currentAngle += (targetAngle - door.currentAngle) * 0.12;
+        door.pivot.rotation.y = door.currentAngle;
+    });
+
     controls.update();
     renderer.render(scene, camera);
 }
+
 buildEnvironment();
 buildRacks();
 fetchAllData();
@@ -3694,4 +4284,3 @@ loadFailedQueueFromDB();
 setupRealtime();
 initAuthSystem();
 animate();
-

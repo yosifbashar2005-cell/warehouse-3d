@@ -111,6 +111,10 @@
         <div class="sidebar-section">
             <div class="sidebar-title">الذكاء البصري 3D</div>
             <div class="sidebar-nav">
+                <button class="side-btn side-btn-avatar" id="open-avatar-btn">
+    <span>تخصيص شخصيتي</span>
+</button>
+
                 <button class="side-btn side-btn-heatmap" id="toggle-heatmap-btn">
                     <span>خريطة الحرارة 3D</span>
                     <span class="pill-status" id="heatmap-status-pill">إيقاف</span>
@@ -257,6 +261,82 @@
             </div>
         </div>
     </aside>
+
+    <!-- نافذة استوديو تخصيص الشخصية 3D (Roblox Avatar Studio) -->
+    <div id="avatar-modal" class="modal hidden">
+        <div class="modal-content modal-medium glass">
+            <div class="modal-header">
+                <h2>تخصيص شخصيتي</h2>
+
+                <button class="close-btn" id="close-avatar-modal">✕</button>
+            </div>
+            <div class="modal-body avatar-studio-body">
+                <div class="avatar-presets-row">
+                    <span>أزياء جاهزة سريعة:</span>
+                    <div class="preset-chips">
+                        <button type="button" class="btn btn-secondary" data-preset="manager">بدلة مدير</button>
+                        <button type="button" class="btn btn-secondary" data-preset="worker">زي مخزن</button>
+                        <button type="button" class="btn btn-secondary" data-preset="casual_boy">كاجوال شبابي</button>
+                        <button type="button" class="btn btn-secondary" data-preset="girl_hijab">زي بنات (حجاب)</button>
+                        <button type="button" class="btn btn-secondary" data-preset="girl_style">زي بنات (عصري)</button>
+                    </div>
+                </div>
+
+                <div class="edit-grid">
+                    <div class="edit-field">
+                        <label for="av-gender">نوع الشخصية</label>
+                        <select id="av-gender">
+                            <option value="male">ولد</option>
+                            <option value="female">بنت</option>
+                        </select>
+                    </div>
+                    <div class="edit-field">
+                        <label for="av-hair-style">الشعر / غطاء الرأس</label>
+                        <select id="av-hair-style">
+                            <option value="short">شعر قصير</option>
+                            <option value="spiky">شعر سبايكي</option>
+                            <option value="long">شعر طويل</option>
+                            <option value="ponytail">ذيل حصان</option>
+                            <option value="hijab">حجاب أنيق</option>
+                            <option value="cap">قبعة رياضية (Cap)</option>
+                            <option value="helmet">خوذة مخزن صفراء</option>
+                        </select>
+                    </div>
+                    <div class="edit-field">
+                        <label for="av-skin">لون البشرة</label>
+                        <input type="color" id="av-skin" value="#f5cba7">
+                    </div>
+                    <div class="edit-field">
+                        <label for="av-hair-color">لون الشعر / الحجاب</label>
+                        <input type="color" id="av-hair-color" value="#1e293b">
+                    </div>
+                    <div class="edit-field">
+                        <label for="av-shirt-color">لون القميص / السترة</label>
+                        <input type="color" id="av-shirt-color" value="#2563eb">
+                    </div>
+                    <div class="edit-field">
+                        <label for="av-pants-color">لون البنطلون / التنورة</label>
+                        <input type="color" id="av-pants-color" value="#1e293b">
+                    </div>
+                    <div class="edit-field span-2">
+                        <label for="av-accessory">الإكسسوارات</label>
+                        <select id="av-accessory">
+                            <option value="none">بدون إكسسوار</option>
+                            <option value="glasses">نظارات شمسية سوداء</option>
+                            <option value="vest">سترة سلامة فسفورية</option>
+                            <option value="headset">سماعة كول سنتر</option>
+                            <option value="crown">تاج المدير الذهبي</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="edit-modal-footer">
+                    <button type="button" class="btn btn-secondary" id="cancel-avatar-btn">إغلاق</button>
+                    <button type="button" class="btn btn-primary" id="save-avatar-btn">حفظ وتطبيق الشخصية الآن</button>
+                </div>
+            </div>
+        </div>
+    </div>
 
     <!-- نافذة إدارة الموظفين والصلاحيات (للأدمن فقط) -->
     <div id="users-modal" class="modal hidden">

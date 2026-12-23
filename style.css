@@ -1089,3 +1089,65 @@ input:focus, select:focus { border-color: #2563eb; }
     accent-color: #2563eb;
     cursor: pointer;
 }
+/* ==========================================
+   استوديو شخصيات Roblox 3D + تمييز نتائج البحث داخل الرف
+   ========================================== */
+.side-btn-avatar {
+    background: #fdf2f8;
+    color: #be185d;
+    border-color: #fbcfe8;
+}
+.side-btn-avatar:hover { background: #fce7f3; }
+
+.avatar-studio-body {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.avatar-presets-row {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: #334155;
+}
+
+.preset-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.preset-chips .btn {
+    padding: 6px 10px;
+    font-size: 0.78rem;
+}
+
+input[type="color"] {
+    height: 40px;
+    padding: 3px 6px;
+    cursor: pointer;
+}
+
+/* تمييز بطاقة الشحنة المطابقة للبحث باللون الأخضر مع بقاء كل المعلومات واضحة */
+.shipment-card.search-match {
+    background: #ecfdf5 !important;
+    border: 2px solid #16a34a !important;
+    border-right: 6px solid #15803d !important;
+    box-shadow: 0 4px 16px rgba(22, 163, 74, 0.22) !important;
+}
+
+.badge-match {
+    background: #16a34a;
+    color: #ffffff;
+    padding: 2px 8px;
+    border-radius: 12px;
+    font-size: 0.72rem;
+    font-weight: 700;
+}
