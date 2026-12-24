@@ -8,6 +8,7 @@
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
     <script type="importmap">
         {
             "imports": {
@@ -66,12 +67,13 @@
         </div>
 
         <div class="search-box">
-            <input type="text" id="search-input" placeholder="ابحث برقم التتبع، كود العميل، الاسم، أو الطابق...">
+            <input type="text" id="search-input" placeholder="ابحث بالاسم أو التتبع ثم اضغط Enter للتنقل بين الرفوف...">
             <button id="clear-search-btn" title="مسح البحث">✕</button>
         </div>
 
-        <!-- المتواجدون الآن ونشاطهم المباشر + حساب الموظف الحالي -->
+        <!-- الوضع الليلي + المتواجدون الآن + حساب الموظف الحالي -->
         <div class="hud-right-group">
+            <button class="theme-toggle-btn" id="theme-toggle-btn" title="تبديل الوضع الليلي / النهاري">🌙</button>
             <button class="presence-pill" id="open-presence-btn" title="المتواجدون الآن ونشاطهم المباشر">
                 <span class="live-dot"></span>
                 <span id="online-count-text">1 متصل</span>
@@ -83,7 +85,7 @@
         </div>
     </header>
 
-    <!-- قائمة المتواجدين الآن ونشاطهم المباشر (Popover) -->
+    <!-- قائمة المتواجدين الآن ونشاطهم المباشر -->
     <div id="presence-popover" class="presence-popover glass hidden">
         <div class="presence-header">
             <strong>المتواجدون الآن في المخزن</strong>
@@ -92,55 +94,91 @@
         <div id="presence-list" class="presence-list"></div>
     </div>
 
-    <!-- السلايد بار الجانبي المرتب (يمين الشاشة) -->
-    <aside id="main-sidebar" class="sidebar glass">
-        <div class="sidebar-section">
-            <div class="sidebar-title">التنقل داخل المخزن</div>
-            <div class="sidebar-nav">
-                <button class="side-btn nav-btn active" data-view="overview">نظرة عامة</button>
-                <button class="side-btn nav-btn" data-view="room1">الغرفة 1 (A-G, Q)</button>
-                <button class="side-btn nav-btn" data-view="solarRoom">غرفة المنظومة</button>
-                <button class="side-btn nav-btn" data-view="hallway">الممر</button>
-                <button class="side-btn nav-btn" data-view="room2">المستودع 2 (H-M)</button>
-                <button class="side-btn nav-btn" data-view="callcenter">الكول سنتر</button>
+    <!-- السلايد بار الجانبي الاحترافي الجديد (يمين الشاشة) -->
+    <aside id="main-sidebar" class="sidebar sidebar-pro glass">
+        <div class="sidebar-scroll">
+            <div class="sidebar-section">
+                <div class="sidebar-title">التنقل داخل المخزن</div>
+                <div class="sidebar-nav-grid">
+                    <button class="side-btn nav-btn active" data-view="overview"><span class="sb-ico">🗺️</span><span>نظرة عامة</span></button>
+                    <button class="side-btn nav-btn" data-view="room1"><span class="sb-ico">📦</span><span>الغرفة 1</span></button>
+                    <button class="side-btn nav-btn" data-view="solarRoom"><span class="sb-ico">☀️</span><span>المنظومة</span></button>
+                    <button class="side-btn nav-btn" data-view="hallway"><span class="sb-ico">🚪</span><span>الممر</span></button>
+                    <button class="side-btn nav-btn" data-view="room2"><span class="sb-ico">🏭</span><span>المستودع 2</span></button>
+                    <button class="side-btn nav-btn" data-view="callcenter"><span class="sb-ico">🎧</span><span>الكول سنتر</span></button>
+                </div>
             </div>
-        </div>
 
-        <div class="sidebar-divider"></div>
+            <div class="sidebar-divider"></div>
 
-        <div class="sidebar-section">
-            <div class="sidebar-title">الذكاء البصري 3D</div>
-            <div class="sidebar-nav">
-                <button class="side-btn side-btn-avatar" id="open-avatar-btn">
-    <span>تخصيص شخصيتي</span>
-</button>
-
-                <button class="side-btn side-btn-heatmap" id="toggle-heatmap-btn">
-                    <span>خريطة الحرارة 3D</span>
-                    <span class="pill-status" id="heatmap-status-pill">إيقاف</span>
-                </button>
-                <button class="side-btn hidden" id="clear-path-btn">إخفاء مسار التجميع</button>
+            <div class="sidebar-section">
+                <div class="sidebar-title">العمليات السريعة والذكاء</div>
+                <div class="sidebar-nav">
+                    <button class="side-btn side-btn-deliver-ai" id="open-ai-deliver-btn">
+                        <span class="sb-label"><span class="sb-ico">⚡</span>تسليم بالستيكر (AI)</span>
+                    </button>
+                    <button class="side-btn side-btn-clients" id="open-clients-btn">
+                        <span class="sb-label"><span class="sb-ico">👥</span>دليل العملاء الذكي</span>
+                    </button>
+                    <button class="side-btn side-btn-radar" id="open-radar-btn">
+                        <span class="sb-label"><span class="sb-ico">📡</span>رادار الشحنات الناقصة</span>
+                        <span class="pill-count hidden" id="radar-count-badge">0</span>
+                    </button>
+                    <button class="side-btn side-btn-alerts" id="open-alerts-btn">
+                        <span class="sb-label"><span class="sb-ico">⚠️</span>متأخرة / راجع / غير معلوم</span>
+                        <span class="pill-count hidden" id="alerts-count-badge">0</span>
+                    </button>
+                    <button class="side-btn side-btn-avatar" id="open-avatar-btn">
+                        <span class="sb-label"><span class="sb-ico">🧑</span>تخصيص شخصيتي</span>
+                    </button>
+                    <button class="side-btn side-btn-heatmap" id="toggle-heatmap-btn">
+                        <span class="sb-label"><span class="sb-ico">🔥</span>خريطة الحرارة</span>
+                        <span class="pill-status" id="heatmap-status-pill">إيقاف</span>
+                    </button>
+                    <button class="side-btn hidden" id="clear-path-btn">
+                        <span class="sb-label"><span class="sb-ico">🧭</span>إخفاء مسار التجميع</span>
+                    </button>
+                </div>
             </div>
-        </div>
 
-        <div class="sidebar-divider"></div>
+            <div class="sidebar-divider"></div>
 
-        <div class="sidebar-section">
-            <div class="sidebar-title">الإدارة والتقارير</div>
-            <div class="sidebar-nav">
-                <button class="side-btn side-btn-admin hidden" id="open-users-btn">
-                    <span>إدارة الموظفين والصلاحيات</span>
-                    <span class="pill-count hidden" id="pending-users-badge">0</span>
-                </button>
-                <button class="side-btn side-btn-failed" id="open-failed-btn">
-                    <span>الشحنات الفاشلة</span>
-                    <span class="pill-count hidden" id="failed-count-badge">0</span>
-                </button>
-                <button class="side-btn" id="open-audit-btn">سجل الحركات الشامل</button>
-                <button class="side-btn" id="open-archive-btn">أرشيف المُسلّمة</button>
-                <button class="side-btn side-btn-storage" id="open-storage-btn">مساحة قاعدة البيانات</button>
-                <button class="side-btn side-btn-success" id="export-excel-btn">تصدير الجرد Excel</button>
-                <button class="side-btn side-btn-primary" id="open-settings-btn">إعدادات النظام و AI</button>
+            <div class="sidebar-section">
+                <div class="sidebar-title">الإدارة والتقارير</div>
+                <div class="sidebar-nav">
+                    <button class="side-btn side-btn-admin hidden" id="open-users-btn">
+                        <span class="sb-label"><span class="sb-ico">🛡️</span>إدارة الموظفين والصلاحيات</span>
+                        <span class="pill-count hidden" id="pending-users-badge">0</span>
+                    </button>
+                    <button class="side-btn side-btn-admin hidden" id="open-leaderboard-btn">
+                        <span class="sb-label"><span class="sb-ico">🏆</span>لوحة أداء الموظفين</span>
+                    </button>
+                    <button class="side-btn side-btn-admin hidden" id="open-analytics-btn">
+                        <span class="sb-label"><span class="sb-ico">📊</span>التحليلات والرسوم البيانية</span>
+                    </button>
+                    <button class="side-btn side-btn-admin hidden" id="open-backup-btn">
+                        <span class="sb-label"><span class="sb-ico">💾</span>النسخ الاحتياطي والاستعادة</span>
+                    </button>
+                    <button class="side-btn side-btn-failed" id="open-failed-btn">
+                        <span class="sb-label"><span class="sb-ico">❗</span>الشحنات الفاشلة</span>
+                        <span class="pill-count hidden" id="failed-count-badge">0</span>
+                    </button>
+                    <button class="side-btn" id="open-audit-btn">
+                        <span class="sb-label"><span class="sb-ico">📜</span>سجل الحركات الشامل</span>
+                    </button>
+                    <button class="side-btn" id="open-archive-btn">
+                        <span class="sb-label"><span class="sb-ico">📁</span>أرشيف المُسلّمة</span>
+                    </button>
+                    <button class="side-btn side-btn-storage" id="open-storage-btn">
+                        <span class="sb-label"><span class="sb-ico">🗄️</span>مساحة قاعدة البيانات</span>
+                    </button>
+                    <button class="side-btn side-btn-success" id="export-excel-btn">
+                        <span class="sb-label"><span class="sb-ico">📗</span>تصدير الجرد Excel</span>
+                    </button>
+                    <button class="side-btn side-btn-primary" id="open-settings-btn">
+                        <span class="sb-label"><span class="sb-ico">⚙️</span>إعدادات النظام و AI</span>
+                    </button>
+                </div>
             </div>
         </div>
     </aside>
@@ -171,6 +209,7 @@
             <div><span>الحجم الكلي</span><strong id="client-card-cbm">0 CBM</strong></div>
         </div>
         <div class="client-card-shelves" id="client-card-shelves"></div>
+        <div class="enter-hint-bar" id="enter-hint-bar">اضغط <strong>Enter</strong> للتنقل السريع بين الرفوف</div>
         <div class="path-info-bar" id="path-info-bar">
             <span>مسار التجميع 3D مفعّل من الباب الرئيسي</span>
         </div>
@@ -201,40 +240,90 @@
         </div>
     </div>
 
-    <!-- درج الطابق الجانبي (يسار الشاشة) -->
-    <aside id="shelf-drawer" class="drawer glass hidden">
-        <div class="drawer-header">
-            <div>
-                <h2 id="drawer-shelf-title">طابق A1</h2>
-                <span class="subtitle" id="drawer-shelf-room">الغرفة الأولى</span>
+    <!-- درج الطابق الجانبي المطوّر والعصري (يسار الشاشة) -->
+    <aside id="shelf-drawer" class="drawer drawer-pro glass hidden">
+        <div class="drawer-header drawer-header-pro">
+            <div class="drawer-title-group">
+                <div class="shelf-badge-icon" id="drawer-shelf-icon">A1</div>
+                <div>
+                    <h2 id="drawer-shelf-title">طابق A1</h2>
+                    <span class="subtitle" id="drawer-shelf-room">الغرفة الأولى</span>
+                </div>
             </div>
-            <button class="close-btn" id="close-drawer-btn">✕</button>
+            <div class="drawer-header-actions">
+                <button class="icon-btn-sm" id="drawer-expand-btn" title="توسيع / تصغير الواجهة">⤢</button>
+                <button class="close-btn" id="close-drawer-btn" title="إغلاق">✕</button>
+            </div>
         </div>
 
-        <div class="shelf-metrics">
-            <span>الطرود: <strong id="drawer-count">0</strong></span>
-            <span>الوزن: <strong id="drawer-weight">0 kg</strong></span>
-            <span>الحجم: <strong id="drawer-cbm">0 CBM</strong></span>
+        <div class="shelf-metrics-pro">
+            <div class="metric-box">
+                <span>عدد الطرود</span>
+                <strong id="drawer-count">0</strong>
+            </div>
+            <div class="metric-box">
+                <span>الوزن الإجمالي</span>
+                <strong id="drawer-weight">0 kg</strong>
+            </div>
+            <div class="metric-box">
+                <span>الحجم الإجمالي</span>
+                <strong id="drawer-cbm">0 CBM</strong>
+            </div>
         </div>
 
-        <div class="drawer-body">
-            <!-- صندوق الرف المقترح ذكياً (Smart Slotting) -->
+        <!-- شريط البحث والفلترة الداخلي -->
+        <div class="drawer-search-bar">
+            <div class="drawer-search-wrap">
+                <input type="text" id="drawer-search-input" placeholder="ابحث داخل هذا الطابق (اسم، تتبع، كود، ملاحظة)...">
+                <button type="button" id="drawer-clear-search" class="hidden" title="مسح">✕</button>
+            </div>
+            <select id="drawer-filter-select" title="تصفية الطرود">
+                <option value="all">الكل</option>
+                <option value="deep">الوضع العميق</option>
+                <option value="aging">متأخرة</option>
+                <option value="returned">راجع</option>
+                <option value="unknown">غير معلوم</option>
+            </select>
+        </div>
+
+        <!-- شريط العمليات الجماعية (Bulk Actions) -->
+        <div class="bulk-actions-bar hidden" id="bulk-actions-bar">
+            <label class="bulk-select-all">
+                <input type="checkbox" id="bulk-select-all-cb">
+                <span id="bulk-selected-count">0 محدد</span>
+            </label>
+            <div class="bulk-btns">
+                <button type="button" class="btn btn-success" id="bulk-deliver-btn">تسليم الكل</button>
+                <button type="button" class="btn btn-warning" id="bulk-move-btn">نقل الكل</button>
+                <button type="button" class="btn btn-whatsapp" id="bulk-wa-btn">واتساب</button>
+                <button type="button" class="btn btn-secondary" id="bulk-cancel-btn">إلغاء</button>
+            </div>
+        </div>
+
+        <div class="drawer-body drawer-body-pro">
+            <!-- صندوق الرف المقترح ذكياً -->
             <div id="smart-slotting-box" class="smart-slot-box hidden">
                 <div class="smart-slot-title">اقتراح التسكين الذكي (Smart Slotting)</div>
                 <div id="smart-slotting-text" class="smart-slot-text"></div>
                 <div id="smart-slotting-actions" class="smart-slot-actions"></div>
             </div>
 
-            <div class="ai-box" id="drawer-ai-box">
-                <label for="ai-image-input" class="btn btn-ai">
-                    رفع صور الستيكرات (حفظ تلقائي بالـ AI + QR)
-                </label>
-                <input type="file" id="ai-image-input" accept="image/*" multiple hidden>
-                <div id="ai-status" class="ai-status"></div>
+            <!-- شريط أدوات الطابق -->
+            <div class="drawer-tools-grid" id="drawer-tools-grid">
+                <div class="ai-box" id="drawer-ai-box">
+                    <label for="ai-image-input" class="btn btn-ai">
+                        📷 مسح الستيكرات (AI + QR)
+                    </label>
+                    <input type="file" id="ai-image-input" accept="image/*" multiple hidden>
+                </div>
+                <button type="button" class="btn btn-outline-primary" id="toggle-manual-btn">
+                    + إضافة شحنة يدوياً
+                </button>
             </div>
+            <div id="ai-status" class="ai-status"></div>
 
-            <details class="manual-details" id="drawer-manual-box">
-                <summary>+ إضافة شحنة يدوياً</summary>
+            <!-- نموذج الإضافة اليدوية مع إرفاق صورة حقيقية للطرد -->
+            <div class="manual-panel hidden" id="drawer-manual-box">
                 <form id="manual-add-form" class="manual-form">
                     <input type="text" id="m-tracking" placeholder="رقم التتبع (مطلوب)" required>
                     <input type="text" id="m-pkg-code" placeholder="رقم الطرد الفرعي (PKG)">
@@ -252,22 +341,212 @@
                     <input type="text" id="m-shipping-type" placeholder="نوع الشحن">
                     <input type="text" id="m-goods-type" placeholder="نوع البضاعة">
                     <input type="text" id="m-notes" placeholder="ملاحظات إضافية" class="span-2">
+                    <label class="photo-attach-label span-2">
+                        <span>📸 إرفاق صورة لحالة الطرد (اختياري)</span>
+                        <input type="file" id="m-photo-input" accept="image/*" hidden>
+                        <small id="m-photo-status">لم يتم اختيار صورة</small>
+                    </label>
                     <button type="submit" class="btn btn-success span-2">حفظ الشحنة في الطابق</button>
                 </form>
-            </details>
+            </div>
 
+            <!-- قائمة الشحنات داخل الطابق -->
             <div class="shipments-section">
                 <div id="shelf-shipments-list" class="shipments-list"></div>
             </div>
         </div>
     </aside>
 
-    <!-- نافذة استوديو تخصيص الشخصية 3D (Roblox Avatar Studio) -->
+    <!-- نافذة التسليم الذكي عن طريق الستيكرات (AI Sticker Delivery) -->
+    <div id="ai-deliver-modal" class="modal hidden">
+        <div class="modal-content modal-medium glass">
+            <div class="modal-header">
+                <h2>⚡ التسليم الذكي عن طريق الستيكرات (AI + QR)</h2>
+                <button class="close-btn" id="close-ai-deliver-modal">✕</button>
+            </div>
+            <div class="modal-body">
+                <p class="subtitle">ارفع صورة أو عدة صور لستيكرات الشحنات المُسلّمة؛ سيبحث النظام تلقائياً عن كل طرد في المخزن، يسلّمه، ينقله للأرشيف، ويسجّل العملية باسمك في سجل الحركات.</p>
+                <label for="ai-deliver-input" class="btn btn-ai full-width" style="padding:14px;">
+                    📷 اختر صور الستيكرات للتسليم التلقائي
+                </label>
+                <input type="file" id="ai-deliver-input" accept="image/*" multiple hidden>
+                <div id="ai-deliver-status" class="ai-status" style="margin:8px 0;"></div>
+                <div id="ai-deliver-results" class="shipments-list"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- نافذة رادار الشحنات المجزّأة والناقصة -->
+    <div id="radar-modal" class="modal hidden">
+        <div class="modal-content modal-large glass">
+            <div class="modal-header">
+                <h2>📡 رادار الشحنات المجزّأة والناقصة (جميع الرفوف)</h2>
+                <button class="close-btn" id="close-radar-modal">✕</button>
+            </div>
+            <div class="modal-stats-bar">
+                <span>شحنات ناقصة حالياً: <strong id="radar-stat-partial" class="text-orange">0</strong></span>
+                <span>شحنات متعددة مكتملة: <strong id="radar-stat-complete" class="text-green">0</strong></span>
+            </div>
+            <div class="modal-body">
+                <div id="radar-list" class="shipments-list"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- نافذة متابعة المتأخرة والراجعة وغير المعلومة -->
+    <div id="alerts-modal" class="modal hidden">
+        <div class="modal-content modal-large glass">
+            <div class="modal-header">
+                <h2>⚠️ لوحة متابعة الطرود (متأخرة / راجع / غير معلوم)</h2>
+                <button class="close-btn" id="close-alerts-modal">✕</button>
+            </div>
+            <div class="alerts-tabs">
+                <button type="button" class="auth-tab active" data-atab="aging">المتأخرة (<span id="atab-aging-c">0</span>)</button>
+                <button type="button" class="auth-tab" data-atab="returned">الراجعة (<span id="atab-returned-c">0</span>)</button>
+                <button type="button" class="auth-tab" data-atab="unknown">غير المعلومة (<span id="atab-unknown-c">0</span>)</button>
+            </div>
+            <div class="modal-body">
+                <div id="alerts-list" class="shipments-list"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- نافذة دليل العملاء الذكي -->
+    <div id="clients-modal" class="modal hidden">
+        <div class="modal-content modal-large glass">
+            <div class="modal-header">
+                <h2>👥 دليل العملاء الذكي (العملاء الحاليون في المخزن)</h2>
+                <button class="close-btn" id="close-clients-modal">✕</button>
+            </div>
+            <div class="modal-toolbar">
+                <input type="text" id="clients-search-input" placeholder="ابحث باسم العميل أو كوده...">
+                <select id="clients-sort-select">
+                    <option value="count">ترتيب حسب: عدد الطرود</option>
+                    <option value="weight">ترتيب حسب: الوزن (kg)</option>
+                    <option value="cbm">ترتيب حسب: الحجم (CBM)</option>
+                </select>
+            </div>
+            <div class="modal-body">
+                <div id="clients-list" class="clients-grid"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- نافذة لوحة أداء الموظفين (للأدمن فقط) -->
+    <div id="leaderboard-modal" class="modal hidden">
+        <div class="modal-content modal-large glass">
+            <div class="modal-header">
+                <h2>🏆 لوحة أداء وإنجاز الموظفين (للمدير فقط)</h2>
+                <button class="close-btn" id="close-leaderboard-modal">✕</button>
+            </div>
+            <div class="modal-toolbar">
+                <select id="leaderboard-period-select">
+                    <option value="all">كل الأوقات</option>
+                    <option value="today">اليوم</option>
+                    <option value="week">آخر أسبوع</option>
+                    <option value="month">آخر شهر</option>
+                </select>
+            </div>
+            <div class="modal-body">
+                <div id="leaderboard-list" class="shipments-list"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- نافذة التحليلات والرسوم البيانية (للأدمن فقط) -->
+    <div id="analytics-modal" class="modal hidden">
+        <div class="modal-content modal-large glass">
+            <div class="modal-header">
+                <h2>📊 لوحة التحليلات والرسوم البيانية (للمدير فقط)</h2>
+                <button class="close-btn" id="close-analytics-modal">✕</button>
+            </div>
+            <div class="modal-body analytics-grid">
+                <div class="chart-card">
+                    <h3>حركة الإدخال والتسليم (آخر 7 أيام)</h3>
+                    <canvas id="chart-daily-flow"></canvas>
+                </div>
+                <div class="chart-card">
+                    <h3>نسبة الشحن الجوي مقابل البحري</h3>
+                    <canvas id="chart-shipping-type"></canvas>
+                </div>
+                <div class="chart-card">
+                    <h3>إشغال الغرف (عدد الطرود)</h3>
+                    <canvas id="chart-rooms"></canvas>
+                </div>
+                <div class="chart-card">
+                    <h3>توزيع التغليف (كيس / كرتون / صغير / راجع)</h3>
+                    <canvas id="chart-packaging"></canvas>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- نافذة النسخ الاحتياطي والاستعادة (JSON + Excel + PDF احترافي — للأدمن فقط) -->
+    <div id="backup-modal" class="modal hidden">
+        <div class="modal-content modal-medium glass">
+            <div class="modal-header">
+                <h2>💾 النسخ الاحتياطي والتقارير الشاملة (للمدير فقط)</h2>
+                <button class="close-btn" id="close-backup-modal">✕</button>
+            </div>
+            <div class="modal-body backup-body">
+                <div class="storage-card">
+                    <strong>1. تصدير نسخة احتياطية وتقارير كاملة</strong>
+                    <p class="subtitle">اختر الصيغة المناسبة لحفظ بيانات المخزن والأرشيف وسجل الحركات:</p>
+                    <div class="backup-btn-grid">
+                        <button class="btn btn-primary" id="backup-json-btn">💾 نسخة احتياطية JSON</button>
+                        <button class="btn btn-success" id="backup-excel-btn">📗 ملف Excel شامل (3 أوراق)</button>
+                        <button class="btn btn-danger" id="backup-pdf-btn">📄 تقرير PDF احترافي منسّق</button>
+                    </div>
+                </div>
+
+                <div class="storage-card">
+                    <strong>2. استعادة قاعدة البيانات من ملف JSON</strong>
+                    <p class="subtitle">يرفع الشحنات الموجودة في ملف النسخة الاحتياطية إلى قاعدة البيانات بأمان (بدون مسح السجلات الحالية).</p>
+                    <label for="restore-json-input" class="btn btn-warning full-width">
+                        📥 اختيار ملف JSON للاستعادة
+                    </label>
+                    <input type="file" id="restore-json-input" accept=".json" hidden>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- نافذة عرض صورة الطرد بالحجم الكامل -->
+    <div id="photo-viewer-modal" class="modal hidden">
+        <div class="modal-content modal-medium glass" style="text-align:center;">
+            <div class="modal-header">
+                <h2 id="photo-viewer-title">صورة حالة الطرد</h2>
+                <button class="close-btn" id="close-photo-viewer">✕</button>
+            </div>
+            <div class="modal-body">
+                <img id="photo-viewer-img" src="" alt="صورة الطرد" style="max-width:100%; max-height:70vh; border-radius:12px; object-fit:contain;">
+            </div>
+        </div>
+    </div>
+
+    <!-- نافذة التفاصيل الدقيقة والملف الجنائي للشحنة أو الحركة -->
+    <div id="forensic-modal" class="modal hidden">
+        <div class="modal-content modal-large forensic-modal-card glass">
+            <div class="modal-header">
+                <div>
+                    <h2 id="forensic-title">🔍 التفاصيل الدقيقة</h2>
+                    <span class="subtitle" id="forensic-subtitle">عرض كامل البيانات والخط الزمني لجميع الحركات</span>
+                </div>
+                <div class="header-actions">
+                    <button type="button" class="btn btn-secondary" id="forensic-copy-btn">📋 نسخ التقرير الكامل</button>
+                    <button type="button" class="btn btn-primary" id="forensic-print-btn">🖨️ طباعة البطاقة</button>
+                    <button type="button" class="close-btn" id="close-forensic-modal">✕</button>
+                </div>
+            </div>
+            <div class="modal-body forensic-body" id="forensic-body"></div>
+        </div>
+    </div>
+
+    <!-- نافذة تخصيص شخصيتي -->
     <div id="avatar-modal" class="modal hidden">
         <div class="modal-content modal-medium glass">
             <div class="modal-header">
                 <h2>تخصيص شخصيتي</h2>
-
                 <button class="close-btn" id="close-avatar-modal">✕</button>
             </div>
             <div class="modal-body avatar-studio-body">
@@ -430,6 +709,11 @@
                         <label for="edit-notes">ملاحظات إضافية</label>
                         <input type="text" id="edit-notes">
                     </div>
+                    <label class="photo-attach-label span-2">
+                        <span>📸 تحديث / إضافة صورة لحالة الطرد</span>
+                        <input type="file" id="edit-photo-input" accept="image/*" hidden>
+                        <small id="edit-photo-status">لا توجد صورة جديدة</small>
+                    </label>
                 </div>
 
                 <div class="edit-modal-footer">
@@ -474,11 +758,11 @@
         </div>
     </div>
 
-    <!-- نافذة سجل الحركات الشامل -->
+    <!-- نافذة سجل الحركات الشامل (تدقيق كامل مع فلتر الموظف وجميع العمليات) -->
     <div id="audit-modal" class="modal hidden">
         <div class="modal-content modal-large glass">
             <div class="modal-header">
-                <h2>سجل الحركات الشامل (Audit Log)</h2>
+                <h2>سجل الحركات الشامل (Audit Log — دقة كاملة)</h2>
                 <div class="header-actions">
                     <button class="btn btn-success" id="export-audit-btn">تصدير السجل Excel احترافي</button>
                     <button class="close-btn" id="close-audit-modal">✕</button>
@@ -489,9 +773,10 @@
                 <span>إدخال: <strong id="audit-stat-in" class="text-green">0</strong></span>
                 <span>تسليم: <strong id="audit-stat-del" style="color:#1d4ed8">0</strong></span>
                 <span>نقل/تعديل: <strong id="audit-stat-mod" class="text-orange">0</strong></span>
+                <span>حذف/فشل: <strong id="audit-stat-fail" style="color:#dc2626">0</strong></span>
             </div>
             <div class="modal-toolbar">
-                <input type="text" id="audit-search-input" placeholder="ابحث برقم الشحنة، كود العميل، الاسم، الطابق، أو التفاصيل...">
+                <input type="text" id="audit-search-input" placeholder="ابحث برقم العملية، الشحنة، الموظف، العميل، الطابق، أو القيمة قبل/بعد...">
                 <select id="audit-action-filter">
                     <option value="">كل الحركات</option>
                     <option value="إدخال">إدخال</option>
@@ -500,7 +785,29 @@
                     <option value="تسليم">تسليم</option>
                     <option value="استرجاع">استرجاع</option>
                     <option value="حذف">حذف</option>
+                    <option value="فشل فحص">فشل فحص / إدخال</option>
+                    <option value="حذف من الفاشلة">حذف من الفاشلة</option>
+                    <option value="إدارة موظفين">إدارة موظفين وصلاحيات</option>
+                    <option value="إعدادات">إعدادات النظام</option>
+                    <option value="شخصية">تخصيص شخصية</option>
+                    <option value="تصدير / نسخ">تصدير / نسخ احتياطي</option>
+                    <option value="دخول / خروج">دخول / خروج</option>
                 </select>
+                <select id="audit-actor-filter">
+                    <option value="">كل الموظفين</option>
+                </select>
+                <select id="audit-date-filter">
+                    <option value="all">كل الأوقات</option>
+                    <option value="today">اليوم</option>
+                    <option value="week">آخر أسبوع</option>
+                    <option value="month">آخر شهر</option>
+                    <option value="year">آخر سنة</option>
+                    <option value="custom">مدة محددة...</option>
+                </select>
+            </div>
+            <div class="date-range-bar hidden" id="audit-custom-dates">
+                <label>من: <input type="date" id="audit-date-from"></label>
+                <label>إلى: <input type="date" id="audit-date-to"></label>
             </div>
             <div class="modal-body">
                 <div id="audit-list" class="audit-list"></div>
@@ -525,6 +832,18 @@
             </div>
             <div class="modal-toolbar">
                 <input type="text" id="archive-search-input" placeholder="ابحث في الأرشيف برقم الشحنة، كود العميل، الاسم، أو الطابق...">
+                <select id="archive-date-filter">
+                    <option value="all">كل الأوقات</option>
+                    <option value="today">اليوم</option>
+                    <option value="week">آخر أسبوع</option>
+                    <option value="month">آخر شهر</option>
+                    <option value="year">آخر سنة</option>
+                    <option value="custom">مدة محددة...</option>
+                </select>
+            </div>
+            <div class="date-range-bar hidden" id="archive-custom-dates">
+                <label>من: <input type="date" id="archive-date-from"></label>
+                <label>إلى: <input type="date" id="archive-date-to"></label>
             </div>
             <div class="modal-body">
                 <div id="archive-list" class="shipments-list"></div>
