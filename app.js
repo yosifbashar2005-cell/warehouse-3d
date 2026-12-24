@@ -6989,6 +6989,492 @@ replaceBtnAndBind('export-audit-btn', async () => {
     showToast('تم تصدير سجل الحركات عالي الدقة (20 عموداً) بنجاح', 'success');
 });
 
+// ==========================================
+// 16. إصلاح ترتيب الأرشيف حسب أحدث تسليم + جلب كامل الشحنات بدون حد 1000 صف
+// ==========================================
+async function fetchAllTableRows(table, filterCol, filterVal, orderCol) {
+    let all = [];
+    let from = 0;
+    const step = 1000;
+    while (true) {
+        let q = supabaseClient
+            .from(table)
+            .select('*')
+            .order(orderCol, { ascending: false, nullsFirst: false })
+            .range(from, from + step - 1);
+        if (filterCol) q = q.eq(filterCol, filterVal);
+        const { data, error } = await q;
+        if (error) throw error;
+        if (!data || data.length === 0) break;
+        all = all.concat(data);
+        if (data.length < step) break;
+        from += step;
+    }
+    return all;
+}
+
+function sortArchiveByLatestDelivery(list) {
+    return [...list].sort((a, b) => {
+        const ta = a.delivered_at ? new Date(a.delivered_at).getTime() : (a.created_at ? new Date(a.created_at).getTime() : 0);
+        const tb = b.delivered_at ? new Date(b.delivered_at).getTime() : (b.created_at ? new Date(b.created_at).getTime() : 0);
+        return tb - ta;
+    });
+}
+
+fetchAllData = async function() {
+    try {
+        const [activeRows, deliveredRows, logsRes] = await Promise.all([
+            fetchAllTableRows('shipments', 'status', 'in_warehouse', 'created_at'),
+            fetchAllTableRows('shipments', 'status', 'delivered', 'delivered_at'),
+            supabaseClient
+                .from('audit_logs')
+                .select('*')
+                .order('created_at', { ascending: false })
+                .limit(2000)
+        ]);
+
+        shipments = activeRows || [];
+        archive = sortArchiveByLatestDelivery(deliveredRows || []);
+        if (!logsRes.error) auditLogs = logsRes.data || [];
+
+        syncDot.classList.remove('offline');
+        syncDot.classList.add('online');
+        syncDot.title = 'متصل بقاعدة البيانات (مزامنة لحظية)';
+
+        syncCargo3D();
+        if (currentShelfId && !shelfDrawer.classList.contains('hidden')) renderDrawerList();
+        if (!auditModal.classList.contains('hidden')) renderAuditList();
+        if (!archiveModal.classList.contains('hidden')) renderArchiveList();
+        if (typeof storageModal !== 'undefined' && !storageModal.classList.contains('hidden')) updateStorageStats();
+        if (searchInput && searchInput.value.trim()) {
+            searchInput.dispatchEvent(new Event('input'));
+        }
+    } catch (err) {
+        console.error('Supabase fetch error:', err);
+        syncDot.classList.remove('online');
+        syncDot.classList.add('offline');
+        syncDot.title = 'خطأ في الاتصال بقاعدة البيانات';
+    }
+};
+
+getFilteredArchive = function() {
+    const q = archiveSearchInput.value.trim().toLowerCase();
+    const dMode = archiveDateFilter.value;
+    const dFrom = archiveDateFrom.value;
+    const dTo = archiveDateTo.value;
+
+    const filtered = archive.filter(a => {
+        const matchDate = matchesDateFilter(a.delivered_at || a.created_at, dMode, dFrom, dTo);
+        const matchQ = !q ||
+            (a.tracking_number && a.tracking_number.toLowerCase().includes(q)) ||
+            (a.pkg_code && a.pkg_code.toLowerCase().includes(q)) ||
+            (a.client_name && a.client_name.toLowerCase().includes(q)) ||
+            (a.client_code && a.client_code.toLowerCase().includes(q)) ||
+            (a.shelf_id && a.shelf_id.toLowerCase().includes(q));
+        return matchDate && matchQ;
+    });
+
+    // ضمان ظهور أحدث شحنة مُسلّمة أول واحدة دائماً
+    return sortArchiveByLatestDelivery(filtered);
+};
+
+// تحديث فوري لبيانات الأرشيف عند فتح النافذة لضمان عرض آخر تسليم لحظياً
+document.getElementById('open-archive-btn')?.addEventListener('click', () => {
+    fetchAllData();
+});
+
+// ==========================================
+// 17. محرك الحضور والشخصيات المزدوج المضمون 100% (DB Heartbeat + Realtime Broadcast)
+// ==========================================
+const MY_SESSION_ID = sessionStorage.getItem('wh_session_id') ||
+    (() => {
+        const id = 'SES-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+        sessionStorage.setItem('wh_session_id', id);
+        return id;
+    })();
+
+const liveUsersCache = new Map(); // session_id -> user presence record
+let heartbeatTimer = null;
+let pollPresenceTimer = null;
+let presenceTableReady = true;
+
+// التأكد من أن صلاحية الشخصية مفعّلة افتراضياً ما لم يوقفها المدير صراحةً
+const _origHasPermAv = hasPerm;
+hasPerm = function(key) {
+    if (!currentUser) return false;
+    if (currentUser.is_admin) return true;
+    if (key === 'show_avatar') {
+        return currentUser.permissions?.show_avatar !== false;
+    }
+    return _origHasPermAv(key);
+};
+
+// إيجاد أقرب نقطة مسار لموقع الشخصية الحالي لمنع قطع الجدران عند تبديل الغرفة أثناء المشي
+function findNearestZoneNode(pos) {
+    let bestNode = 'room1';
+    let bestDist = Infinity;
+    Object.entries(ZONE_NODES).forEach(([name, coords]) => {
+        const d = Math.hypot(pos.x - coords.x, pos.z - coords.z);
+        if (d < bestDist) {
+            bestDist = d;
+            bestNode = name;
+        }
+    });
+    return bestNode;
+}
+
+function buildMyPresencePayload() {
+    if (!currentUser) return null;
+    return {
+        session_id: MY_SESSION_ID,
+        username: currentUser.username,
+        display_name: currentUser.display_name,
+        zone: myCurrentZone || 'room1',
+        activity: currentActivityText || 'متصل الآن',
+        avatar: currentUser.avatar || DEFAULT_AVATAR,
+        show_avatar: hasPerm('show_avatar'),
+        last_seen: new Date().toISOString()
+    };
+}
+
+// رسم وتحديث جميع الشخصيات الـ 3D وقائمة المتواجدين الآن
+function renderOnlinePresenceAndAvatars() {
+    const now = Date.now();
+    const activeList = [];
+
+    // تنظيف الجلسات المنتهية (أكثر من 28 ثانية بدون نبض)
+    liveUsersCache.forEach((u, sid) => {
+        const ts = u.last_seen ? new Date(u.last_seen).getTime() : 0;
+        if (sid !== MY_SESSION_ID && (now - ts > 28000)) {
+            liveUsersCache.delete(sid);
+        } else {
+            activeList.push(u);
+        }
+    });
+
+    // ترتيب القائمة: أنت أولاً ثم البقية حسب أحدث نشاط
+    activeList.sort((a, b) => {
+        if (a.session_id === MY_SESSION_ID) return -1;
+        if (b.session_id === MY_SESSION_ID) return 1;
+        return new Date(b.last_seen).getTime() - new Date(a.last_seen).getTime();
+    });
+
+    const countEl = document.getElementById('online-count-text');
+    if (countEl) countEl.textContent = `${activeList.length} متصل`;
+
+    const listEl = document.getElementById('presence-list');
+    if (listEl) {
+        listEl.innerHTML = activeList.length ? '' : '<div class="empty-msg">لا يوجد متصلون</div>';
+        activeList.forEach(u => {
+            const isMe = u.session_id === MY_SESSION_ID;
+            const row = document.createElement('div');
+            row.className = 'presence-user-row';
+            row.style.cursor = 'pointer';
+            row.title = 'اضغط للانتقال بالكاميرا إلى مكان هذا الموظف';
+            row.dataset.focusSession = u.session_id;
+            row.innerHTML = `
+                <div class="presence-user-top">
+                    <span class="live-dot"></span>
+                    <span>${escHtml(u.display_name)} ${isMe ? '(أنت)' : ''}</span>
+                </div>
+                <div class="presence-activity">${escHtml(u.activity || 'متصل الآن')}</div>
+            `;
+            listEl.appendChild(row);
+        });
+    }
+
+    // مزامنة الشخصيات الـ 3D (مفتاح كل شخصية هو session_id لضمان عدم اختفاء أي شخص)
+    const seenSessions = new Set();
+    activeList.forEach((u, idx) => {
+        if (u.show_avatar === false) return;
+        seenSessions.add(u.session_id);
+
+        const cfgKey = JSON.stringify(u.avatar || DEFAULT_AVATAR) + '|' + u.display_name;
+        const targetZone = ZONE_NODES[u.zone] ? u.zone : 'room1';
+        let av = activeAvatars.get(u.session_id);
+
+        if (!av || av.configKey !== cfgKey) {
+            const offsetX = ((idx % 3) - 1) * 0.55;
+            const offsetZ = Math.floor(idx / 3) * 0.55;
+            const spawnPos = av
+                ? av.group.position.clone()
+                : new THREE.Vector3(
+                    (ZONE_NODES[targetZone]?.x || 0.8) + offsetX,
+                    0,
+                    (ZONE_NODES[targetZone]?.z || 0.5) + offsetZ
+                );
+
+            if (av) scene.remove(av.group);
+
+            const built = createRobloxAvatarMesh(u.display_name, u.avatar);
+            built.group.position.copy(spawnPos);
+            scene.add(built.group);
+
+            av = {
+                group: built.group,
+                limbs: built.limbs,
+                path: [],
+                currentZone: av ? av.currentZone : targetZone,
+                configKey: cfgKey
+            };
+            activeAvatars.set(u.session_id, av);
+        }
+
+        if (av.currentZone !== targetZone) {
+            const startNode = av.path.length > 0 ? findNearestZoneNode(av.group.position) : av.currentZone;
+            const newPath = computeZonePath(startNode, targetZone);
+            if (newPath.length) {
+                const lastPt = newPath[newPath.length - 1];
+                lastPt.x += ((idx % 3) - 1) * 0.48;
+                lastPt.z += Math.floor(idx / 3) * 0.48;
+            }
+            av.path = newPath;
+            av.currentZone = targetZone;
+        }
+    });
+
+    // حذف الشخصيات التي خرجت أو أُخفيت
+    activeAvatars.forEach((av, key) => {
+        if (!seenSessions.has(key)) {
+            scene.remove(av.group);
+            activeAvatars.delete(key);
+        }
+    });
+}
+
+// الانتقال بالكاميرا إلى مكان الموظف عند النقر على اسمه في قائمة المتواجدين
+document.getElementById('presence-list')?.addEventListener('click', (e) => {
+    const row = e.target.closest('.presence-user-row[data-focus-session]');
+    if (!row) return;
+    const av = activeAvatars.get(row.dataset.focusSession);
+    if (!av) return;
+    const p = av.group.position;
+    cameraAnim = {
+        startPos: camera.position.clone(),
+        endPos: new THREE.Vector3(p.x + 3.2, 4.2, p.z + 3.8),
+        startTarget: controls.target.clone(),
+        endTarget: new THREE.Vector3(p.x, 1.2, p.z),
+        progress: 0
+    };
+});
+
+async function pullPresenceFromDB() {
+    if (!presenceTableReady || !currentUser) return;
+    const cutoff = new Date(Date.now() - 28000).toISOString();
+    const { data, error } = await supabaseClient
+        .from('warehouse_presence')
+        .select('*')
+        .gte('last_seen', cutoff);
+
+    if (error) {
+        if (error.code === '42P01' || String(error.message || '').includes('warehouse_presence')) {
+            presenceTableReady = false;
+        }
+        return;
+    }
+
+    const dbSids = new Set();
+    (data || []).forEach(row => {
+        dbSids.add(row.session_id);
+        const existing = liveUsersCache.get(row.session_id);
+        // نحتفظ بالحدث الأحدث بين البث اللحظي وقاعدة البيانات
+        if (!existing || new Date(row.last_seen).getTime() >= new Date(existing.last_seen || 0).getTime()) {
+            liveUsersCache.set(row.session_id, row);
+        }
+    });
+
+    // حذف أي جلسة غير موجودة في قاعدة البيانات ومر عليها وقت
+    liveUsersCache.forEach((u, sid) => {
+        if (sid !== MY_SESSION_ID && !dbSids.has(sid)) {
+            if (Date.now() - new Date(u.last_seen || 0).getTime() > 15000) {
+                liveUsersCache.delete(sid);
+            }
+        }
+    });
+
+    renderOnlinePresenceAndAvatars();
+}
+
+async function pushPresenceToDB(payload) {
+    if (!presenceTableReady || !payload) return;
+    const { error } = await supabaseClient
+        .from('warehouse_presence')
+        .upsert(payload, { onConflict: 'session_id' });
+    if (error && (error.code === '42P01' || String(error.message || '').includes('warehouse_presence'))) {
+        presenceTableReady = false;
+    }
+}
+
+broadcastMyPresence = async function() {
+    const payload = buildMyPresencePayload();
+    if (!payload) return;
+
+    liveUsersCache.set(MY_SESSION_ID, payload);
+    renderOnlinePresenceAndAvatars();
+
+    if (presenceChannel) {
+        presenceChannel.send({ type: 'broadcast', event: 'state', payload }).catch(() => {});
+        try { presenceChannel.track(payload); } catch (_) {}
+    }
+    await pushPresenceToDB(payload);
+};
+
+updateMyActivity = function(activityText, newZone = null) {
+    if (activityText) currentActivityText = activityText;
+    if (newZone && ZONE_NODES[newZone]) myCurrentZone = newZone;
+    broadcastMyPresence();
+};
+
+setupPresenceChannel = function() {
+    if (!currentUser) return;
+
+    // تنظيف أي قنوات أو مؤقتات سابقة
+    if (presenceChannel) supabaseClient.removeChannel(presenceChannel);
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    if (pollPresenceTimer) clearInterval(pollPresenceTimer);
+
+    // مسح أي بقايا قديمة بمفتاح username
+    activeAvatars.forEach(av => scene.remove(av.group));
+    activeAvatars.clear();
+    liveUsersCache.clear();
+
+    const initialPayload = buildMyPresencePayload();
+    if (initialPayload) {
+        liveUsersCache.set(MY_SESSION_ID, initialPayload);
+        renderOnlinePresenceAndAvatars();
+    }
+
+    presenceChannel = supabaseClient.channel('warehouse-avatars-live-v2', {
+        config: {
+            broadcast: { self: false },
+            presence: { key: MY_SESSION_ID }
+        }
+    });
+
+    presenceChannel
+        .on('broadcast', { event: 'state' }, ({ payload }) => {
+            if (!payload || !payload.session_id) return;
+            liveUsersCache.set(payload.session_id, { ...payload, last_seen: new Date().toISOString() });
+            renderOnlinePresenceAndAvatars();
+        })
+        .on('broadcast', { event: 'hello' }, ({ payload }) => {
+            if (payload && payload.session_id) {
+                liveUsersCache.set(payload.session_id, { ...payload, last_seen: new Date().toISOString() });
+                renderOnlinePresenceAndAvatars();
+            }
+            // رد فوري بحالتي الحالية ليظهر للقادم الجديد في أقل من ثانية
+            const mine = buildMyPresencePayload();
+            if (mine && presenceChannel) {
+                presenceChannel.send({ type: 'broadcast', event: 'state', payload: mine }).catch(() => {});
+            }
+        })
+        .on('broadcast', { event: 'bye' }, ({ payload }) => {
+            if (payload && payload.session_id) {
+                liveUsersCache.delete(payload.session_id);
+                renderOnlinePresenceAndAvatars();
+            }
+        })
+        .on('presence', { event: 'sync' }, () => {
+            const state = presenceChannel.presenceState();
+            Object.values(state).forEach(arr => {
+                (arr || []).forEach(u => {
+                    if (u && u.session_id) {
+                        const prev = liveUsersCache.get(u.session_id);
+                        if (!prev || new Date(u.last_seen || 0).getTime() >= new Date(prev.last_seen || 0).getTime()) {
+                            liveUsersCache.set(u.session_id, { ...u, last_seen: new Date().toISOString() });
+                        }
+                    }
+                });
+            });
+            renderOnlinePresenceAndAvatars();
+        })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'warehouse_presence' }, (change) => {
+            if (change.eventType === 'DELETE' && change.old?.session_id) {
+                liveUsersCache.delete(change.old.session_id);
+                renderOnlinePresenceAndAvatars();
+            } else if (change.new && change.new.session_id) {
+                liveUsersCache.set(change.new.session_id, change.new);
+                renderOnlinePresenceAndAvatars();
+            }
+        })
+        .subscribe(async (status) => {
+            if (status === 'SUBSCRIBED') {
+                const mine = buildMyPresencePayload();
+                if (mine) {
+                    try { await presenceChannel.track(mine); } catch (_) {}
+                    presenceChannel.send({ type: 'broadcast', event: 'hello', payload: mine }).catch(() => {});
+                    await pushPresenceToDB(mine);
+                    await pullPresenceFromDB();
+                }
+            } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+                // إعادة الاتصال تلقائياً عند انقطاع الشبكة
+                setTimeout(() => { if (currentUser) setupPresenceChannel(); }, 4000);
+            }
+        });
+
+    // نبض تلقائي كل 7 ثوانٍ لضمان بقاء الاتصال حياً وعدم الاختفاء أبداً
+    heartbeatTimer = setInterval(async () => {
+        if (!currentUser) return;
+        const mine = buildMyPresencePayload();
+        if (!mine) return;
+        liveUsersCache.set(MY_SESSION_ID, mine);
+        if (presenceChannel) {
+            presenceChannel.send({ type: 'broadcast', event: 'state', payload: mine }).catch(() => {});
+        }
+        await pushPresenceToDB(mine);
+    }, 7000);
+
+    // مزامنة احتياطية كل 5 ثوانٍ من قاعدة البيانات (تضمن الظهور حتى لو ضعف الـ WebSocket)
+    pollPresenceTimer = setInterval(() => {
+        if (currentUser) pullPresenceFromDB();
+    }, 5000);
+
+    pullPresenceFromDB();
+};
+
+// التقاط أكيد لكل نقرة على أزرار الغرف في السلايد بار لتحريك الشخصية فوراً
+document.addEventListener('click', (e) => {
+    const navBtn = e.target.closest('.nav-btn[data-view]');
+    if (!navBtn || !currentUser) return;
+    const z = navBtn.dataset.view;
+    const label = navBtn.textContent.trim();
+    updateMyActivity(`يتحرك إلى: ${label}`, z);
+});
+
+// تحديث فوري عند العودة للتبويب أو فتح شاشة الموبايل
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && currentUser) {
+        broadcastMyPresence();
+        pullPresenceFromDB();
+    }
+});
+
+// تنظيف الجلسة فوراً عند تسجيل الخروج أو إغلاق الصفحة
+async function leaveWarehouseSession() {
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    if (pollPresenceTimer) clearInterval(pollPresenceTimer);
+    if (presenceChannel) {
+        presenceChannel.send({ type: 'broadcast', event: 'bye', payload: { session_id: MY_SESSION_ID } }).catch(() => {});
+    }
+    if (presenceTableReady) {
+        try { await supabaseClient.from('warehouse_presence').delete().eq('session_id', MY_SESSION_ID); } catch (_) {}
+    }
+}
+
+const _origLogoutForPresence = logoutUser;
+logoutUser = function() {
+    leaveWarehouseSession();
+    liveUsersCache.clear();
+    activeAvatars.forEach(av => scene.remove(av.group));
+    activeAvatars.clear();
+    _origLogoutForPresence();
+};
+
+window.addEventListener('beforeunload', () => {
+    leaveWarehouseSession();
+});
+
+
 buildEnvironment();
 buildRacks();
 fetchAllData();
