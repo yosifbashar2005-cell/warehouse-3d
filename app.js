@@ -4334,52 +4334,89 @@ function animate() {
         pathCurve.getPointAt(u, pathPulseMesh.position);
     }
 
-    // تحريك شخصيات الموظفين (المشي + تأرجح اليدين والقدمين)
-    const walkSpeed = 3.2;
-    activeAvatars.forEach(av => {
-        if (av.path.length > 0) {
-            const target = av.path[0];
-            const dir = target.clone().sub(av.group.position);
-            dir.y = 0;
-            const dist = dir.length();
+        // تحريك شخصيات الموظفين بسلاسة (خطوة بخطوة + دوران ناعم + تسارع وتباطؤ)
+    const maxWalkSpeed = 2.45;
+    const smoothLerp = (rate) => 1 - Math.exp(-rate * dt);
 
-            if (dist < 0.12) {
-                av.group.position.x = target.x;
-                av.group.position.z = target.z;
+    activeAvatars.forEach(av => {
+        if (av.walkPhase === undefined) av.walkPhase = 0;
+        if (av.currentSpeed === undefined) av.currentSpeed = 0;
+
+        if (av.path && av.path.length > 0) {
+            const isFinalNode = av.path.length === 1;
+            const target = av.path[0];
+            const dx = target.x - av.group.position.x;
+            const dz = target.z - av.group.position.z;
+            const dist = Math.hypot(dx, dz);
+
+            // عند النقاط الوسطية ننعطف بنعومة قبل الوصول التام لمنع التوقف عند الزوايا
+            const reachRadius = isFinalNode ? 0.06 : 0.38;
+
+            if (dist <= reachRadius) {
+                if (isFinalNode) {
+                    av.group.position.x = target.x;
+                    av.group.position.z = target.z;
+                }
                 av.path.shift();
             } else {
-                dir.normalize();
-                av.group.position.addScaledVector(dir, walkSpeed * dt);
-                const targetAngle = Math.atan2(dir.x, dir.z);
-                av.group.rotation.y = targetAngle;
+                // تسارع ناعم في البداية وتباطؤ تدريجي عند الاقتراب من الوجهة النهائية
+                const desiredSpeed = isFinalNode && dist < 0.9
+                    ? Math.max(0.55, maxWalkSpeed * (dist / 0.9))
+                    : maxWalkSpeed;
+                av.currentSpeed += (desiredSpeed - av.currentSpeed) * smoothLerp(7);
 
-                // حركة المشي للأطراف
-                const swing = Math.sin(t * 11) * 0.65;
+                const step = Math.min(dist, av.currentSpeed * dt);
+                const nx = dx / dist;
+                const nz = dz / dist;
+
+                av.group.position.x += nx * step;
+                av.group.position.z += nz * step;
+
+                // دوران سلس نحو اتجاه المشي بأقصر زاوية (بدون قفز مفاجئ)
+                const targetAngle = Math.atan2(nx, nz);
+                let angleDiff = targetAngle - av.group.rotation.y;
+                while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+                while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+                av.group.rotation.y += angleDiff * smoothLerp(11);
+
+                // ربط حركة القدمين واليدين بالمسافة الفعلية المقطوعة (خطوة بخطوة)
+                av.walkPhase += step * 5.2;
+                const speedRatio = Math.min(1, av.currentSpeed / maxWalkSpeed);
+                const swing = Math.sin(av.walkPhase) * 0.65 * speedRatio;
+
                 av.limbs.leftLegPivot.rotation.x = swing;
                 av.limbs.rightLegPivot.rotation.x = -swing;
                 av.limbs.leftArmPivot.rotation.x = -swing * 0.8;
                 av.limbs.rightArmPivot.rotation.x = swing * 0.8;
+
+                // ارتداد خفيف واقعي مع كل خطوة
+                av.group.position.y = Math.abs(Math.sin(av.walkPhase)) * 0.055 * speedRatio;
             }
         } else {
-            // العودة لوضع الوقوف بهدوء
-            av.limbs.leftLegPivot.rotation.x *= 0.85;
-            av.limbs.rightLegPivot.rotation.x *= 0.85;
-            av.limbs.leftArmPivot.rotation.x *= 0.85;
-            av.limbs.rightArmPivot.rotation.x *= 0.85;
+            // تهدئة ناعمة لوضع الوقوف الطبيعي
+            const damp = smoothLerp(10);
+            av.currentSpeed *= (1 - damp);
+            av.limbs.leftLegPivot.rotation.x *= (1 - damp);
+            av.limbs.rightLegPivot.rotation.x *= (1 - damp);
+            av.limbs.leftArmPivot.rotation.x *= (1 - damp);
+            av.limbs.rightArmPivot.rotation.x *= (1 - damp);
+            av.group.position.y *= (1 - damp);
         }
     });
 
-    // فتح وإغلاق الأبواب تلقائياً عند اقتراب أو ابتعاد أي شخصية
+    // فتح وإغلاق الأبواب بسلاسة مسبقة قبل وصول الشخصية للباب
+    const doorLerp = smoothLerp(7.5);
     warehouseDoors.forEach(door => {
         let someoneNear = false;
         activeAvatars.forEach(av => {
             const d = Math.hypot(av.group.position.x - door.worldPos.x, av.group.position.z - door.worldPos.z);
-            if (d < 1.85) someoneNear = true;
+            if (d < 2.35) someoneNear = true;
         });
         const targetAngle = someoneNear ? Math.PI * 0.52 : 0;
-        door.currentAngle += (targetAngle - door.currentAngle) * 0.12;
+        door.currentAngle += (targetAngle - door.currentAngle) * doorLerp;
         door.pivot.rotation.y = door.currentAngle;
     });
+
 
     controls.update();
     renderer.render(scene, camera);
@@ -7084,7 +7121,7 @@ document.getElementById('open-archive-btn')?.addEventListener('click', () => {
 });
 
 // ==========================================
-// 17. محرك الحضور والشخصيات المزدوج المضمون 100% (DB Heartbeat + Realtime Broadcast)
+// 17. محرك الحضور والشخصيات المزدوج السلس (بدون تقطيع أو مسح مسار)
 // ==========================================
 const MY_SESSION_ID = sessionStorage.getItem('wh_session_id') ||
     (() => {
@@ -7093,23 +7130,50 @@ const MY_SESSION_ID = sessionStorage.getItem('wh_session_id') ||
         return id;
     })();
 
-const liveUsersCache = new Map(); // session_id -> user presence record
+const liveUsersCache = new Map(); // session_id -> { ...user, localSeenAt, dbLastSeen, lastBroadcastAt }
 let heartbeatTimer = null;
 let pollPresenceTimer = null;
+let dbPushDebounce = null;
 let presenceTableReady = true;
+let lastPresenceDomHash = '';
 
-// التأكد من أن صلاحية الشخصية مفعّلة افتراضياً ما لم يوقفها المدير صراحةً
 const _origHasPermAv = hasPerm;
 hasPerm = function(key) {
     if (!currentUser) return false;
     if (currentUser.is_admin) return true;
-    if (key === 'show_avatar') {
-        return currentUser.permissions?.show_avatar !== false;
-    }
+    if (key === 'show_avatar') return currentUser.permissions?.show_avatar !== false;
     return _origHasPermAv(key);
 };
 
-// إيجاد أقرب نقطة مسار لموقع الشخصية الحالي لمنع قطع الجدران عند تبديل الغرفة أثناء المشي
+// بصمة ثابتة للملابس (تمنع إعادة بناء الشخصية بسبب اختلاف ترتيب مفاتيح JSONB في Supabase)
+function getAvatarSignature(displayName, rawCfg) {
+    const c = { ...DEFAULT_AVATAR, ...(rawCfg || {}) };
+    return [
+        String(displayName || ''),
+        String(c.gender || 'male'),
+        String(c.skin || ''),
+        String(c.hairStyle || 'short'),
+        String(c.hairColor || ''),
+        String(c.shirtColor || ''),
+        String(c.pantsColor || ''),
+        String(c.accessory || 'none')
+    ].join('|');
+}
+
+// إزاحة ثابتة لكل جلسة حتى لا يتحرك الموظف من مكانه عند دخول موظف آخر
+function getSessionOffset(sessionId) {
+    let hash = 0;
+    for (let i = 0; i < sessionId.length; i++) {
+        hash = ((hash << 5) - hash) + sessionId.charCodeAt(i);
+        hash |= 0;
+    }
+    const slot = Math.abs(hash) % 6;
+    return {
+        x: ((slot % 3) - 1) * 0.42,
+        z: (Math.floor(slot / 3) - 0.5) * 0.42
+    };
+}
+
 function findNearestZoneNode(pos) {
     let bestNode = 'room1';
     let bestDist = Infinity;
@@ -7121,6 +7185,36 @@ function findNearestZoneNode(pos) {
         }
     });
     return bestNode;
+}
+
+function buildSmoothAvatarPath(av, targetZone, sessionId) {
+    const startNode = (av.path && av.path.length > 0)
+        ? findNearestZoneNode(av.group.position)
+        : (av.currentZone || 'room1');
+
+    const rawPath = computeZonePath(startNode, targetZone);
+    const offset = getSessionOffset(sessionId);
+
+    // إذا كان الموظف بعيداً عن نقطة البداية الوسطية، نضيفها أولاً ليمر عبر الباب بدون اختراق الجدار
+    const startCoords = ZONE_NODES[startNode];
+    const finalPath = [];
+    if (startCoords && av.path && av.path.length > 0) {
+        const distToStart = Math.hypot(av.group.position.x - startCoords.x, av.group.position.z - startCoords.z);
+        if (distToStart > 0.7 && rawPath.length > 0) {
+            const distToFirst = Math.hypot(av.group.position.x - rawPath[0].x, av.group.position.z - rawPath[0].z);
+            if (distToStart < distToFirst) {
+                finalPath.push(new THREE.Vector3(startCoords.x, 0, startCoords.z));
+            }
+        }
+    }
+
+    rawPath.forEach(pt => finalPath.push(pt.clone()));
+    if (finalPath.length) {
+        const lastPt = finalPath[finalPath.length - 1];
+        lastPt.x += offset.x;
+        lastPt.z += offset.z;
+    }
+    return finalPath;
 }
 
 function buildMyPresencePayload() {
@@ -7137,103 +7231,131 @@ function buildMyPresencePayload() {
     };
 }
 
-// رسم وتحديث جميع الشخصيات الـ 3D وقائمة المتواجدين الآن
+function upsertCachedUser(record, source) {
+    if (!record || !record.session_id) return;
+    const now = Date.now();
+    const prev = liveUsersCache.get(record.session_id);
+
+    // منع تحديث قاعدة البيانات المتأخر من إرجاع الموظف لغرفته القديمة أثناء سيره
+    if (source === 'db' && prev && prev.lastBroadcastAt && (now - prev.lastBroadcastAt < 6500)) {
+        prev.dbLastSeen = record.last_seen || prev.dbLastSeen;
+        if (record.last_seen && record.last_seen !== prev.dbLastSeen) {
+            prev.localSeenAt = now;
+        }
+        return;
+    }
+
+    const dbChanged = !prev || (record.last_seen && record.last_seen !== prev.dbLastSeen);
+    const nextLocalSeen = (source === 'broadcast' || source === 'local' || dbChanged)
+        ? now
+        : (prev?.localSeenAt || now);
+
+    liveUsersCache.set(record.session_id, {
+        ...record,
+        dbLastSeen: source === 'db' ? record.last_seen : (prev?.dbLastSeen || record.last_seen),
+        localSeenAt: nextLocalSeen,
+        lastBroadcastAt: source === 'broadcast' ? now : (prev?.lastBroadcastAt || 0)
+    });
+}
+
 function renderOnlinePresenceAndAvatars() {
     const now = Date.now();
     const activeList = [];
 
-    // تنظيف الجلسات المنتهية (أكثر من 28 ثانية بدون نبض)
+    // الاعتماد على localSeenAt (التوقيت المحلي) لمنع أي اختفاء بسبب فرق الساعات بين الأجهزة
     liveUsersCache.forEach((u, sid) => {
-        const ts = u.last_seen ? new Date(u.last_seen).getTime() : 0;
-        if (sid !== MY_SESSION_ID && (now - ts > 28000)) {
+        if (sid !== MY_SESSION_ID && (now - (u.localSeenAt || 0) > 35000)) {
             liveUsersCache.delete(sid);
         } else {
             activeList.push(u);
         }
     });
 
-    // ترتيب القائمة: أنت أولاً ثم البقية حسب أحدث نشاط
     activeList.sort((a, b) => {
         if (a.session_id === MY_SESSION_ID) return -1;
         if (b.session_id === MY_SESSION_ID) return 1;
-        return new Date(b.last_seen).getTime() - new Date(a.last_seen).getTime();
+        return (b.localSeenAt || 0) - (a.localSeenAt || 0);
     });
 
     const countEl = document.getElementById('online-count-text');
     if (countEl) countEl.textContent = `${activeList.length} متصل`;
 
-    const listEl = document.getElementById('presence-list');
-    if (listEl) {
-        listEl.innerHTML = activeList.length ? '' : '<div class="empty-msg">لا يوجد متصلون</div>';
-        activeList.forEach(u => {
-            const isMe = u.session_id === MY_SESSION_ID;
-            const row = document.createElement('div');
-            row.className = 'presence-user-row';
-            row.style.cursor = 'pointer';
-            row.title = 'اضغط للانتقال بالكاميرا إلى مكان هذا الموظف';
-            row.dataset.focusSession = u.session_id;
-            row.innerHTML = `
-                <div class="presence-user-top">
-                    <span class="live-dot"></span>
-                    <span>${escHtml(u.display_name)} ${isMe ? '(أنت)' : ''}</span>
-                </div>
-                <div class="presence-activity">${escHtml(u.activity || 'متصل الآن')}</div>
-            `;
-            listEl.appendChild(row);
-        });
+    // تحديث قائمة المتواجدين فقط عند حدوث تغيير فعلي للحفاظ على 60 FPS
+    const domHash = activeList.map(u => `${u.session_id}:${u.display_name}:${u.activity}`).join('||');
+    if (domHash !== lastPresenceDomHash) {
+        lastPresenceDomHash = domHash;
+        const listEl = document.getElementById('presence-list');
+        if (listEl) {
+            listEl.innerHTML = activeList.length ? '' : '<div class="empty-msg">لا يوجد متصلون</div>';
+            activeList.forEach(u => {
+                const isMe = u.session_id === MY_SESSION_ID;
+                const row = document.createElement('div');
+                row.className = 'presence-user-row';
+                row.style.cursor = 'pointer';
+                row.title = 'اضغط للانتقال بالكاميرا إلى مكان هذا الموظف';
+                row.dataset.focusSession = u.session_id;
+                row.innerHTML = `
+                    <div class="presence-user-top">
+                        <span class="live-dot"></span>
+                        <span>${escHtml(u.display_name)} ${isMe ? '(أنت)' : ''}</span>
+                    </div>
+                    <div class="presence-activity">${escHtml(u.activity || 'متصل الآن')}</div>
+                `;
+                listEl.appendChild(row);
+            });
+        }
     }
 
-    // مزامنة الشخصيات الـ 3D (مفتاح كل شخصية هو session_id لضمان عدم اختفاء أي شخص)
     const seenSessions = new Set();
-    activeList.forEach((u, idx) => {
+    activeList.forEach(u => {
         if (u.show_avatar === false) return;
         seenSessions.add(u.session_id);
 
-        const cfgKey = JSON.stringify(u.avatar || DEFAULT_AVATAR) + '|' + u.display_name;
+        const cfgKey = getAvatarSignature(u.display_name, u.avatar);
         const targetZone = ZONE_NODES[u.zone] ? u.zone : 'room1';
         let av = activeAvatars.get(u.session_id);
 
         if (!av || av.configKey !== cfgKey) {
-            const offsetX = ((idx % 3) - 1) * 0.55;
-            const offsetZ = Math.floor(idx / 3) * 0.55;
-            const spawnPos = av
+            const offset = getSessionOffset(u.session_id);
+            const oldPos = av
                 ? av.group.position.clone()
                 : new THREE.Vector3(
-                    (ZONE_NODES[targetZone]?.x || 0.8) + offsetX,
+                    (ZONE_NODES[targetZone]?.x || 0.8) + offset.x,
                     0,
-                    (ZONE_NODES[targetZone]?.z || 0.5) + offsetZ
+                    (ZONE_NODES[targetZone]?.z || 0.5) + offset.z
                 );
+            const oldRotY = av ? av.group.rotation.y : 0;
+            const oldPath = av ? av.path : [];
+            const oldZone = av ? av.currentZone : targetZone;
+            const oldPhase = av ? (av.walkPhase || 0) : 0;
+            const oldSpeed = av ? (av.currentSpeed || 0) : 0;
 
             if (av) scene.remove(av.group);
 
             const built = createRobloxAvatarMesh(u.display_name, u.avatar);
-            built.group.position.copy(spawnPos);
+            built.group.position.copy(oldPos);
+            built.group.rotation.y = oldRotY;
             scene.add(built.group);
 
             av = {
                 group: built.group,
                 limbs: built.limbs,
-                path: [],
-                currentZone: av ? av.currentZone : targetZone,
-                configKey: cfgKey
+                path: oldPath,
+                currentZone: oldZone,
+                configKey: cfgKey,
+                walkPhase: oldPhase,
+                currentSpeed: oldSpeed
             };
             activeAvatars.set(u.session_id, av);
         }
 
+        // بدء المشي السلس فقط عند تغيّر الغرفة فعلياً (بدون قطع مسار قائم لنفس الغرفة)
         if (av.currentZone !== targetZone) {
-            const startNode = av.path.length > 0 ? findNearestZoneNode(av.group.position) : av.currentZone;
-            const newPath = computeZonePath(startNode, targetZone);
-            if (newPath.length) {
-                const lastPt = newPath[newPath.length - 1];
-                lastPt.x += ((idx % 3) - 1) * 0.48;
-                lastPt.z += Math.floor(idx / 3) * 0.48;
-            }
-            av.path = newPath;
+            av.path = buildSmoothAvatarPath(av, targetZone, u.session_id);
             av.currentZone = targetZone;
         }
     });
 
-    // حذف الشخصيات التي خرجت أو أُخفيت
     activeAvatars.forEach((av, key) => {
         if (!seenSessions.has(key)) {
             scene.remove(av.group);
@@ -7242,7 +7364,6 @@ function renderOnlinePresenceAndAvatars() {
     });
 }
 
-// الانتقال بالكاميرا إلى مكان الموظف عند النقر على اسمه في قائمة المتواجدين
 document.getElementById('presence-list')?.addEventListener('click', (e) => {
     const row = e.target.closest('.presence-user-row[data-focus-session]');
     if (!row) return;
@@ -7260,11 +7381,7 @@ document.getElementById('presence-list')?.addEventListener('click', (e) => {
 
 async function pullPresenceFromDB() {
     if (!presenceTableReady || !currentUser) return;
-    const cutoff = new Date(Date.now() - 28000).toISOString();
-    const { data, error } = await supabaseClient
-        .from('warehouse_presence')
-        .select('*')
-        .gte('last_seen', cutoff);
+    const { data, error } = await supabaseClient.from('warehouse_presence').select('*');
 
     if (error) {
         if (error.code === '42P01' || String(error.message || '').includes('warehouse_presence')) {
@@ -7273,22 +7390,17 @@ async function pullPresenceFromDB() {
         return;
     }
 
-    const dbSids = new Set();
-    (data || []).forEach(row => {
-        dbSids.add(row.session_id);
-        const existing = liveUsersCache.get(row.session_id);
-        // نحتفظ بالحدث الأحدث بين البث اللحظي وقاعدة البيانات
-        if (!existing || new Date(row.last_seen).getTime() >= new Date(existing.last_seen || 0).getTime()) {
-            liveUsersCache.set(row.session_id, row);
-        }
-    });
+    const rows = data || [];
+    const now = Date.now();
+    // نستخدم أحدث توقيت في الجدول كمرجع لتجاوز أي فرق ساعة بين جهازك وجهاز صديقك
+    const latestRowTs = rows.reduce((mx, r) => Math.max(mx, new Date(r.last_seen || 0).getTime()), 0);
 
-    // حذف أي جلسة غير موجودة في قاعدة البيانات ومر عليها وقت
-    liveUsersCache.forEach((u, sid) => {
-        if (sid !== MY_SESSION_ID && !dbSids.has(sid)) {
-            if (Date.now() - new Date(u.last_seen || 0).getTime() > 15000) {
-                liveUsersCache.delete(sid);
-            }
+    rows.forEach(row => {
+        if (row.session_id === MY_SESSION_ID) return;
+        const rowTs = new Date(row.last_seen || 0).getTime();
+        const isFresh = (latestRowTs - rowTs < 35000) || (Math.abs(now - rowTs) < 35000);
+        if (isFresh) {
+            upsertCachedUser(row, 'db');
         }
     });
 
@@ -7305,46 +7417,58 @@ async function pushPresenceToDB(payload) {
     }
 }
 
-broadcastMyPresence = async function() {
+broadcastMyPresence = async function(immediateDb = false) {
     const payload = buildMyPresencePayload();
     if (!payload) return;
 
-    liveUsersCache.set(MY_SESSION_ID, payload);
+    upsertCachedUser(payload, 'local');
     renderOnlinePresenceAndAvatars();
 
     if (presenceChannel) {
         presenceChannel.send({ type: 'broadcast', event: 'state', payload }).catch(() => {});
-        try { presenceChannel.track(payload); } catch (_) {}
     }
-    await pushPresenceToDB(payload);
+
+    if (immediateDb) {
+        clearTimeout(dbPushDebounce);
+        await pushPresenceToDB(payload);
+    } else {
+        clearTimeout(dbPushDebounce);
+        dbPushDebounce = setTimeout(() => pushPresenceToDB(payload), 150);
+    }
 };
 
+let lastActivityKey = '';
 updateMyActivity = function(activityText, newZone = null) {
-    if (activityText) currentActivityText = activityText;
-    if (newZone && ZONE_NODES[newZone]) myCurrentZone = newZone;
-    broadcastMyPresence();
+    const nextZone = (newZone && ZONE_NODES[newZone]) ? newZone : myCurrentZone;
+    const nextText = activityText || currentActivityText;
+    const key = `${nextZone}|${nextText}`;
+    if (key === lastActivityKey) return;
+    lastActivityKey = key;
+
+    currentActivityText = nextText;
+    myCurrentZone = nextZone;
+    broadcastMyPresence(false);
 };
 
 setupPresenceChannel = function() {
     if (!currentUser) return;
 
-    // تنظيف أي قنوات أو مؤقتات سابقة
     if (presenceChannel) supabaseClient.removeChannel(presenceChannel);
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     if (pollPresenceTimer) clearInterval(pollPresenceTimer);
 
-    // مسح أي بقايا قديمة بمفتاح username
     activeAvatars.forEach(av => scene.remove(av.group));
     activeAvatars.clear();
     liveUsersCache.clear();
+    lastPresenceDomHash = '';
 
     const initialPayload = buildMyPresencePayload();
     if (initialPayload) {
-        liveUsersCache.set(MY_SESSION_ID, initialPayload);
+        upsertCachedUser(initialPayload, 'local');
         renderOnlinePresenceAndAvatars();
     }
 
-    presenceChannel = supabaseClient.channel('warehouse-avatars-live-v2', {
+    presenceChannel = supabaseClient.channel('warehouse-avatars-live-v3', {
         config: {
             broadcast: { self: false },
             presence: { key: MY_SESSION_ID }
@@ -7353,16 +7477,15 @@ setupPresenceChannel = function() {
 
     presenceChannel
         .on('broadcast', { event: 'state' }, ({ payload }) => {
-            if (!payload || !payload.session_id) return;
-            liveUsersCache.set(payload.session_id, { ...payload, last_seen: new Date().toISOString() });
+            if (!payload || !payload.session_id || payload.session_id === MY_SESSION_ID) return;
+            upsertCachedUser(payload, 'broadcast');
             renderOnlinePresenceAndAvatars();
         })
         .on('broadcast', { event: 'hello' }, ({ payload }) => {
-            if (payload && payload.session_id) {
-                liveUsersCache.set(payload.session_id, { ...payload, last_seen: new Date().toISOString() });
+            if (payload && payload.session_id && payload.session_id !== MY_SESSION_ID) {
+                upsertCachedUser(payload, 'broadcast');
                 renderOnlinePresenceAndAvatars();
             }
-            // رد فوري بحالتي الحالية ليظهر للقادم الجديد في أقل من ثانية
             const mine = buildMyPresencePayload();
             if (mine && presenceChannel) {
                 presenceChannel.send({ type: 'broadcast', event: 'state', payload: mine }).catch(() => {});
@@ -7374,26 +7497,12 @@ setupPresenceChannel = function() {
                 renderOnlinePresenceAndAvatars();
             }
         })
-        .on('presence', { event: 'sync' }, () => {
-            const state = presenceChannel.presenceState();
-            Object.values(state).forEach(arr => {
-                (arr || []).forEach(u => {
-                    if (u && u.session_id) {
-                        const prev = liveUsersCache.get(u.session_id);
-                        if (!prev || new Date(u.last_seen || 0).getTime() >= new Date(prev.last_seen || 0).getTime()) {
-                            liveUsersCache.set(u.session_id, { ...u, last_seen: new Date().toISOString() });
-                        }
-                    }
-                });
-            });
-            renderOnlinePresenceAndAvatars();
-        })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'warehouse_presence' }, (change) => {
             if (change.eventType === 'DELETE' && change.old?.session_id) {
                 liveUsersCache.delete(change.old.session_id);
                 renderOnlinePresenceAndAvatars();
-            } else if (change.new && change.new.session_id) {
-                liveUsersCache.set(change.new.session_id, change.new);
+            } else if (change.new && change.new.session_id && change.new.session_id !== MY_SESSION_ID) {
+                upsertCachedUser(change.new, 'db');
                 renderOnlinePresenceAndAvatars();
             }
         })
@@ -7401,55 +7510,46 @@ setupPresenceChannel = function() {
             if (status === 'SUBSCRIBED') {
                 const mine = buildMyPresencePayload();
                 if (mine) {
-                    try { await presenceChannel.track(mine); } catch (_) {}
                     presenceChannel.send({ type: 'broadcast', event: 'hello', payload: mine }).catch(() => {});
                     await pushPresenceToDB(mine);
                     await pullPresenceFromDB();
                 }
             } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-                // إعادة الاتصال تلقائياً عند انقطاع الشبكة
                 setTimeout(() => { if (currentUser) setupPresenceChannel(); }, 4000);
             }
         });
 
-    // نبض تلقائي كل 7 ثوانٍ لضمان بقاء الاتصال حياً وعدم الاختفاء أبداً
     heartbeatTimer = setInterval(async () => {
         if (!currentUser) return;
         const mine = buildMyPresencePayload();
         if (!mine) return;
-        liveUsersCache.set(MY_SESSION_ID, mine);
+        upsertCachedUser(mine, 'local');
         if (presenceChannel) {
             presenceChannel.send({ type: 'broadcast', event: 'state', payload: mine }).catch(() => {});
         }
         await pushPresenceToDB(mine);
-    }, 7000);
+    }, 8000);
 
-    // مزامنة احتياطية كل 5 ثوانٍ من قاعدة البيانات (تضمن الظهور حتى لو ضعف الـ WebSocket)
     pollPresenceTimer = setInterval(() => {
         if (currentUser) pullPresenceFromDB();
-    }, 5000);
+    }, 6000);
 
     pullPresenceFromDB();
 };
 
-// التقاط أكيد لكل نقرة على أزرار الغرف في السلايد بار لتحريك الشخصية فوراً
 document.addEventListener('click', (e) => {
     const navBtn = e.target.closest('.nav-btn[data-view]');
     if (!navBtn || !currentUser) return;
-    const z = navBtn.dataset.view;
-    const label = navBtn.textContent.trim();
-    updateMyActivity(`يتحرك إلى: ${label}`, z);
+    updateMyActivity(`يتحرك إلى: ${navBtn.textContent.trim()}`, navBtn.dataset.view);
 });
 
-// تحديث فوري عند العودة للتبويب أو فتح شاشة الموبايل
 document.addEventListener('visibilitychange', () => {
     if (!document.hidden && currentUser) {
-        broadcastMyPresence();
+        broadcastMyPresence(true);
         pullPresenceFromDB();
     }
 });
 
-// تنظيف الجلسة فوراً عند تسجيل الخروج أو إغلاق الصفحة
 async function leaveWarehouseSession() {
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     if (pollPresenceTimer) clearInterval(pollPresenceTimer);
@@ -7473,6 +7573,7 @@ logoutUser = function() {
 window.addEventListener('beforeunload', () => {
     leaveWarehouseSession();
 });
+
 
 
 buildEnvironment();
