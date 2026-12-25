@@ -7574,6 +7574,1088 @@ window.addEventListener('beforeunload', () => {
     leaveWarehouseSession();
 });
 
+// ==========================================
+// 18. حزمة الذكاء الجنائي المتقدم (6 ميزات داخل التفاصيل الدقيقة)
+//     1) أرشفة الستيكر الأصلي للـ AI   2) كاشف التناقضات التلقائي
+//     3) مقارنة AI الخام بالحالي        4) سجل الملاحظات المتسلسل
+//     5) خريطة مدة البقاء + مسار 3D     6) سياق العميل الكامل 360°
+// ==========================================
+
+// ------------------------------------------
+// 1. التقاط وأرشفة صورة الستيكر الأصلي + قراءة AI الخام تلقائياً
+// ------------------------------------------
+let latestAiStickerThumb = null; // { url, ts }
+let latestAiRawResult = null;    // { raw, ts }
+const aiRawByTracking = new Map();
+let extraForensicColsReady = true;
+
+if (typeof preprocessStickerImage === 'function') {
+    const _origPreprocess = preprocessStickerImage;
+    preprocessStickerImage = async function(file) {
+        const res = await _origPreprocess(file);
+        try {
+            const thumb = await compressImageToDataUrl(file, 420, 0.55);
+            if (thumb) latestAiStickerThumb = { url: thumb, ts: Date.now() };
+        } catch (_) {}
+        return res;
+    };
+}
+
+if (typeof callGeminiVision === 'function') {
+    const _origCallGemini = callGeminiVision;
+    callGeminiVision = async function(args) {
+        const aiRes = await _origCallGemini(args);
+        if (aiRes && typeof aiRes === 'object') {
+            const snap = {
+                tracking_number: String(args?.qrText || aiRes.tracking_number || '').trim().toUpperCase(),
+                pkg_code: String(aiRes.pkg_code || '').trim().toUpperCase(),
+                client_name: String(aiRes.client_name || '').trim(),
+                client_code: String(aiRes.client_code || '').trim(),
+                weight_kg: Number(aiRes.weight_kg || 0),
+                cbm: Number(aiRes.cbm || 0),
+                pkg_sequence: String(aiRes.pkg_sequence || '1/1').trim(),
+                packaging_type: String(aiRes.packaging_type || 'كيس').trim(),
+                shipping_type: String(aiRes.shipping_type || '').trim(),
+                goods_type: String(aiRes.goods_type || '').trim(),
+                shipment_date: String(aiRes.shipment_date || '').trim(),
+                _deep_mode: Boolean(args?.isDeepMode),
+                _qr_detected: Boolean(args?.qrText),
+                _captured_at: new Date().toISOString()
+            };
+            latestAiRawResult = { raw: snap, ts: Date.now() };
+            if (snap.tracking_number) {
+                aiRawByTracking.set(snap.tracking_number, {
+                    raw: snap,
+                    sticker: latestAiStickerThumb?.url || null,
+                    ts: Date.now()
+                });
+            }
+        }
+        return aiRes;
+    };
+}
+
+const _origSaveForAiArchive = saveShipmentToDB;
+saveShipmentToDB = async function(record) {
+    const now = Date.now();
+    const trkKey = String(record?.tracking_number || '').trim().toUpperCase();
+    const isAiEntry = !isManualFormSubmitting;
+
+    if (extraForensicColsReady && isAiEntry && record && typeof record === 'object') {
+        const matched = trkKey ? aiRawByTracking.get(trkKey) : null;
+        if (matched && (now - matched.ts < 120000)) {
+            if (!record.ai_raw_data) record.ai_raw_data = matched.raw;
+            if (!record.ai_sticker_url && matched.sticker) record.ai_sticker_url = matched.sticker;
+        } else {
+            if (!record.ai_raw_data && latestAiRawResult && (now - latestAiRawResult.ts < 90000)) {
+                record.ai_raw_data = latestAiRawResult.raw;
+            }
+            if (!record.ai_sticker_url && latestAiStickerThumb && (now - latestAiStickerThumb.ts < 90000)) {
+                record.ai_sticker_url = latestAiStickerThumb.url;
+            }
+        }
+    }
+
+    let res = await _origSaveForAiArchive(record);
+
+    // حماية تلقائية في حال لم تُشغّل أعمدة SQL بعد
+    if (res && !res.ok && String(res.msg || '').match(/ai_sticker_url|ai_raw_data|case_notes|column/i)) {
+        extraForensicColsReady = false;
+        delete record.ai_sticker_url;
+        delete record.ai_raw_data;
+        delete record.case_notes;
+        res = await _origSaveForAiArchive(record);
+    }
+    return res;
+};
+
+// ------------------------------------------
+// 2. كاشف التناقضات التلقائي (Anomaly Detector)
+// ------------------------------------------
+function detectShipmentAnomalies(item) {
+    if (!item) return [];
+    const issues = [];
+    const w = Number(item.weight_kg || 0);
+    const c = Number(item.cbm || 0);
+    const trk = String(item.tracking_number || '').trim().toUpperCase();
+    const pkg = String(item.pkg_code || '').trim().toUpperCase();
+    const cname = String(item.client_name || '').trim();
+    const ccode = String(item.client_code || '').trim();
+    const seqStr = String(item.pkg_sequence || '1/1').trim();
+    const isSpecialTrk = trk.startsWith('UNKNOWN-') || trk.startsWith('RETURN-');
+
+    // أ) فحص الوزن والحجم
+    if (w === 0 && c === 0) {
+        issues.push({ level: 'danger', title: 'الوزن والحجم صفريان (0)', detail: 'الوزن (0 kg) والحجم (0 CBM) — يرجى مراجعة الستيكر وتحديث القياسات.' });
+    } else if (w === 0 && c > 0) {
+        issues.push({ level: 'warning', title: 'الوزن مسجّل 0 kg', detail: `يوجد حجم (${c} CBM) بدون وزن مسجّل.` });
+    } else if (c === 0 && w > 0) {
+        issues.push({ level: 'warning', title: 'الحجم مسجّل 0 CBM', detail: `يوجد وزن (${w} kg) بدون حجم مسجّل.` });
+    }
+
+    if (w > 0 && c > 0) {
+        const density = w / c;
+        if ((w >= 10 && c <= 0.005) || density > 1800) {
+            issues.push({
+                level: 'danger',
+                title: 'تناقض حاد بين الوزن والحجم',
+                detail: `الوزن (${w} kg) كبير جداً مقارنة بالحجم (${c} CBM) — الكثافة (${density.toFixed(0)} kg/m³) غير منطقية وغالباً خطأ فاصلة عشرية.`
+            });
+        } else if ((c >= 0.35 && w < 1) || density < 12) {
+            issues.push({
+                level: 'warning',
+                title: 'حجم ضخم مقابل وزن ضئيل جداً',
+                detail: `الحجم (${c} CBM) كبير جداً مقارنة بالوزن (${w} kg) — يرجى التأكد من الرقم.`
+            });
+        }
+    }
+
+    if (w > 500) {
+        issues.push({ level: 'warning', title: 'وزن مرتفع بشكل استثنائي', detail: `الوزن المسجّل (${w} kg) يتجاوز 500 كغم لطرد واحد.` });
+    }
+
+    // ب) فحص تنسيق رقم التتبع
+    if (!isSpecialTrk) {
+        if (!trk || trk.length < 5) {
+            issues.push({ level: 'danger', title: 'رقم تتبع قصير أو غير مكتمل', detail: `الرقم المسجّل "${trk || 'فارغ'}" أقصر من الطول المعتاد.` });
+        } else if (/\s/.test(trk) || /[^A-Z0-9\-_/]/.test(trk)) {
+            issues.push({ level: 'warning', title: 'رموز غير اعتيادية في رقم التتبع', detail: `الرقم "${trk}" يحتوي على مسافات أو رموز غير معتادة.` });
+        }
+    }
+
+    // ج) فحص بيانات العميل
+    if (!cname && !ccode) {
+        issues.push({ level: 'danger', title: 'بيانات العميل مفقودة بالكامل', detail: 'لا يوجد اسم عميل ولا كود عميل لهذه الشحنة.' });
+    } else if (!ccode && !isSpecialTrk) {
+        issues.push({ level: 'warning', title: 'كود العميل غير مسجّل', detail: 'يفضّل إضافة كود العميل لضمان دقة التجميع والبحث.' });
+    }
+
+    // د) فحص تسلسل الطرد
+    const seqMatch = seqStr.match(/^(\d+)\s*\/\s*(\d+)$/);
+    if (!seqMatch) {
+        issues.push({ level: 'warning', title: 'صيغة تسلسل غير قياسية', detail: `القيمة "${seqStr}" لا تطابق الصيغة القياسية مثل (1/3).` });
+    } else {
+        const idx = parseInt(seqMatch[1], 10);
+        const tot = parseInt(seqMatch[2], 10);
+        if (idx < 1 || tot < 1 || idx > tot) {
+            issues.push({ level: 'danger', title: 'خلل في تسلسل الطرد', detail: `رقم الطرد (${idx}) أكبر من الإجمالي (${tot}).` });
+        }
+    }
+
+    // هـ) فحص تضارب العميل لنفس رقم التتبع أو تكرار رمز الطرد
+    if (trk && !isSpecialTrk) {
+        const sameTrkActive = shipments.filter(s => s.id !== item.id && String(s.tracking_number || '').trim().toUpperCase() === trk);
+        const diffClient = sameTrkActive.find(s =>
+            ccode && s.client_code && String(s.client_code).trim().toUpperCase() !== ccode.toUpperCase()
+        );
+        if (diffClient) {
+            issues.push({
+                level: 'danger',
+                title: 'تضارب كود العميل لنفس رقم التتبع',
+                detail: `رقم التتبع (${trk}) مسجّل أيضاً بكود عميل مختلف (${diffClient.client_code}) على الطابق ${diffClient.shelf_id}.`
+            });
+        }
+    }
+    if (pkg) {
+        const dupPkg = shipments.find(s => s.id !== item.id && String(s.pkg_code || '').trim().toUpperCase() === pkg);
+        if (dupPkg) {
+            issues.push({ level: 'danger', title: 'تكرار رمز الطرد الفريد (PKG)', detail: `الرمز (${pkg}) مكرر في الطابق ${dupPkg.shelf_id}.` });
+        }
+    }
+
+    // و) انحراف جوهري عن قراءة الـ AI الأصلية
+    if (item.ai_raw_data && typeof item.ai_raw_data === 'object') {
+        const rawW = Number(item.ai_raw_data.weight_kg || 0);
+        const rawTrk = String(item.ai_raw_data.tracking_number || '').trim().toUpperCase();
+        if (rawTrk && trk && rawTrk !== trk) {
+            issues.push({ level: 'warning', title: 'رقم التتبع يختلف عن قراءة AI الأصلية', detail: `قراءة AI كانت (${rawTrk}) وتم تغييرها إلى (${trk}).` });
+        }
+        if (rawW > 0 && w > 0 && Math.abs(w - rawW) / rawW >= 0.5) {
+            issues.push({ level: 'warning', title: 'فرق كبير في الوزن عن قراءة AI', detail: `وزن AI الأصلي (${rawW} kg) مقابل الحالي (${w} kg).` });
+        }
+    }
+
+    return issues;
+}
+
+// دمج التناقضات داخل بطاقات درج الطابق + الفلتر الداخلي
+const _prevDrawerForAnomaly = renderDrawerList;
+renderDrawerList = function() {
+    _prevDrawerForAnomaly();
+    shelfShipmentsList.querySelectorAll('.shipment-card').forEach(card => {
+        const idBtn = card.querySelector('button[data-id]');
+        const topRow = card.querySelector('.shipment-top-row');
+        if (!idBtn || !topRow) return;
+        const item = shipments.find(s => s.id === idBtn.dataset.id);
+        if (!item) return;
+        const anomalies = detectShipmentAnomalies(item);
+        card.dataset.hasAnomaly = anomalies.length > 0 ? '1' : '0';
+        if (anomalies.length > 0 && !card.querySelector('.badge-anomaly')) {
+            const hasDanger = anomalies.some(a => a.level === 'danger');
+            const badge = document.createElement('span');
+            badge.className = `badge-anomaly ${hasDanger ? 'danger' : ''}`;
+            badge.title = anomalies.map(a => `• ${a.title}`).join('\n');
+            badge.textContent = `⚠️ ${anomalies.length} تناقض`;
+            topRow.appendChild(badge);
+        }
+    });
+    if (typeof applyDrawerLocalFilter === 'function') applyDrawerLocalFilter();
+};
+
+const _prevApplyLocalFilter = applyDrawerLocalFilter;
+applyDrawerLocalFilter = function() {
+    const filterMode = drawerFilterSelect?.value || 'all';
+    if (filterMode !== 'anomaly') {
+        _prevApplyLocalFilter();
+        return;
+    }
+    const q = (drawerSearchInput?.value || '').trim().toLowerCase();
+    if (drawerClearSearch) drawerClearSearch.classList.toggle('hidden', !q);
+    const cards = shelfShipmentsList.querySelectorAll('.shipment-card');
+    let visibleCount = 0;
+    cards.forEach(card => {
+        const show = card.dataset.hasAnomaly === '1' && (!q || card.textContent.toLowerCase().includes(q));
+        card.classList.toggle('hidden', !show);
+        if (show) visibleCount++;
+    });
+    let emptyFilterMsg = shelfShipmentsList.querySelector('.local-empty-msg');
+    if (cards.length > 0 && visibleCount === 0) {
+        if (!emptyFilterMsg) {
+            emptyFilterMsg = document.createElement('div');
+            emptyFilterMsg.className = 'empty-msg local-empty-msg';
+            emptyFilterMsg.textContent = 'لا توجد طرود بها تناقضات في هذا الطابق';
+            shelfShipmentsList.appendChild(emptyFilterMsg);
+        }
+    } else if (emptyFilterMsg) {
+        emptyFilterMsg.remove();
+    }
+};
+
+// دمج تبويب «تناقضات ⚠️» داخل لوحة المتابعة الشاملة
+getAlertSets = function() {
+    const agingItems = shipments.filter(s => isAging(s.created_at));
+    const returnedItems = shipments.filter(s => s.packaging_type === 'راجع' || (s.notes && s.notes.includes('راجع للمخزن')));
+    const unknownItems = shipments.filter(s => (s.tracking_number || '').startsWith('UNKNOWN-') || (s.notes && s.notes.includes('غير معلوم')));
+    const anomalyItems = shipments.filter(s => detectShipmentAnomalies(s).length > 0);
+    const uniqueFlagged = new Set([...agingItems, ...returnedItems, ...unknownItems, ...anomalyItems].map(x => x.id));
+    return { agingItems, returnedItems, unknownItems, anomalyItems, totalUnique: uniqueFlagged.size };
+};
+
+renderAlertsModal = function() {
+    const { agingItems, returnedItems, unknownItems, anomalyItems } = getAlertSets();
+    document.getElementById('atab-aging-c').textContent = agingItems.length;
+    document.getElementById('atab-returned-c').textContent = returnedItems.length;
+    document.getElementById('atab-unknown-c').textContent = unknownItems.length;
+    const anomCountEl = document.getElementById('atab-anomaly-c');
+    if (anomCountEl) anomCountEl.textContent = anomalyItems.length;
+
+    const listEl = document.getElementById('alerts-list');
+    const items = activeAlertTab === 'aging' ? agingItems
+        : activeAlertTab === 'returned' ? returnedItems
+        : activeAlertTab === 'unknown' ? unknownItems
+        : anomalyItems;
+
+    listEl.innerHTML = items.length ? '' : '<div class="empty-msg">لا توجد طرود في هذا القسم حالياً</div>';
+
+    items.forEach(item => {
+        const anomalies = detectShipmentAnomalies(item);
+        const card = document.createElement('div');
+        card.className = 'shipment-card';
+        card.innerHTML = `
+            <div class="shipment-top-row">
+                <div class="shipment-code">${escHtml(item.pkg_code || item.tracking_number)}</div>
+                <span class="badge">طابق: ${escHtml(item.shelf_id)}</span>
+                <span class="badge-warning">منذ: ${calcDaysInWarehouse(item.created_at)}</span>
+                ${anomalies.length ? `<span class="badge-anomaly ${anomalies.some(a => a.level === 'danger') ? 'danger' : ''}">⚠️ ${anomalies.length} تناقض</span>` : ''}
+                <button type="button" class="btn-forensic" data-forensic-ship="${item.id}">🔍 التفاصيل الدقيقة</button>
+            </div>
+            <div class="shipment-client">${escHtml(item.client_name || 'بدون اسم')} ${item.client_code ? `(${escHtml(item.client_code)})` : ''}</div>
+            <div class="shipment-specs">
+                <span class="spec-chip">${Number(item.weight_kg || 0)} kg</span>
+                <span class="spec-chip">${Number(item.cbm || 0)} CBM</span>
+                <span class="spec-chip">${escHtml(item.packaging_type || 'كيس')}</span>
+            </div>
+            ${activeAlertTab === 'anomaly' && anomalies.length ? `
+                <div class="anomaly-list" style="margin-top:4px;">
+                    ${anomalies.map(a => `<div class="anomaly-item ${a.level}"><strong>${escHtml(a.title)}</strong><span>${escHtml(a.detail)}</span></div>`).join('')}
+                </div>
+            ` : (item.notes ? `<div class="shipment-meta">ملاحظة: ${escHtml(item.notes)}</div>` : '')}
+            <div class="shipment-actions">
+                <button class="btn btn-primary" data-alert-jump="${escHtml(item.shelf_id)}" data-alert-trk="${escHtml(item.pkg_code || item.tracking_number)}">فتح الطابق وتحديد الطرد</button>
+            </div>
+        `;
+        listEl.appendChild(card);
+    });
+};
+
+// ------------------------------------------
+// 3. حساب خريطة مدة البقاء في كل طابق + رسم المسار على المجسم 3D
+// ------------------------------------------
+let forensicTrailGroup = null;
+
+function clearForensicTrail3D() {
+    if (forensicTrailGroup) {
+        scene.remove(forensicTrailGroup);
+        forensicTrailGroup = null;
+    }
+}
+
+document.getElementById('clear-path-btn')?.addEventListener('click', clearForensicTrail3D);
+
+function getShelfWorldPositionSafe(shelfId) {
+    const entry = shelfRegistry.get(shelfId);
+    if (!entry) return null;
+    const v = new THREE.Vector3();
+    if (entry.mesh && typeof entry.mesh.getWorldPosition === 'function') {
+        entry.mesh.getWorldPosition(v);
+        return v;
+    }
+    if (entry.group && typeof entry.group.getWorldPosition === 'function') {
+        entry.group.getWorldPosition(v);
+        return v;
+    }
+    const p = entry.position || entry.pos || entry.worldPos || entry;
+    if (typeof p?.x === 'number' && typeof p?.z === 'number') {
+        return new THREE.Vector3(p.x, typeof p.y === 'number' ? p.y : 1.2, p.z);
+    }
+    return null;
+}
+
+function createStepNumberSprite(numText, shelfLabel) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 180;
+    canvas.height = 84;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+    ctx.beginPath();
+    ctx.roundRect(6, 10, 168, 64, 24);
+    ctx.fill();
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    ctx.fillStyle = '#fde047';
+    ctx.font = 'bold 28px Segoe UI, Tahoma, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`#${numText} ${shelfLabel}`, 90, 42);
+    const tex = new THREE.CanvasTexture(canvas);
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+    sprite.scale.set(1.25, 0.58, 1);
+    return sprite;
+}
+
+function drawShipmentJourney3D(shelfOrder, pkgLabel) {
+    clearForensicTrail3D();
+    const pts = [];
+    const validShelves = [];
+
+    shelfOrder.forEach(sh => {
+        const pos = getShelfWorldPositionSafe(sh);
+        if (pos) {
+            pts.push(new THREE.Vector3(pos.x, pos.y + 0.55, pos.z));
+            validShelves.push(sh);
+        }
+    });
+
+    if (!pts.length) {
+        showToast('تعذر تحديد إحداثيات الرفوف على المجسم 3D', 'warning');
+        return;
+    }
+
+    forensicTrailGroup = new THREE.Group();
+
+    // علامات مرقّمة على كل رف مرّ به الطرد
+    pts.forEach((pt, i) => {
+        const orb = new THREE.Mesh(
+            new THREE.SphereGeometry(0.18, 16, 16),
+            new THREE.MeshStandardMaterial({
+                color: i === pts.length - 1 ? 0x16a34a : 0xf59e0b,
+                emissive: i === pts.length - 1 ? 0x15803d : 0xd97706,
+                emissiveIntensity: 0.7
+            })
+        );
+        orb.position.copy(pt);
+        forensicTrailGroup.add(orb);
+
+        const tag = createStepNumberSprite(i + 1, validShelves[i]);
+        tag.position.set(pt.x, pt.y + 0.65, pt.z);
+        forensicTrailGroup.add(tag);
+    });
+
+    // رسم خط أنبوبي متوهج يربط بين محطات التنقل بالترتيب
+    if (pts.length >= 2) {
+        const curvePts = [];
+        for (let i = 0; i < pts.length; i++) {
+            curvePts.push(pts[i]);
+            if (i < pts.length - 1) {
+                const mid = pts[i].clone().lerp(pts[i + 1], 0.5);
+                mid.y = Math.max(pts[i].y, pts[i + 1].y) + 0.9;
+                curvePts.push(mid);
+            }
+        }
+        const curve = new THREE.CatmullRomCurve3(curvePts);
+        const tube = new THREE.Mesh(
+            new THREE.TubeGeometry(curve, 64, 0.065, 10, false),
+            new THREE.MeshStandardMaterial({
+                color: 0x38bdf8,
+                emissive: 0x0284c7,
+                emissiveIntensity: 0.85,
+                roughness: 0.2
+            })
+        );
+        forensicTrailGroup.add(tube);
+    }
+
+    scene.add(forensicTrailGroup);
+    document.getElementById('clear-path-btn')?.classList.remove('hidden');
+
+    // توجيه الكاميرا نحو آخر رف في الرحلة
+    const lastShelf = validShelves[validShelves.length - 1];
+    if (typeof focusOnShelf === 'function') focusOnShelf(lastShelf);
+    showToast(`🧭 تم رسم رحلة الطرد (${pkgLabel}) عبر: ${validShelves.join(' ← ')}`, 'success');
+}
+
+function computeShelfDwellHistory(item, historyLogs) {
+    const chrono = [...historyLogs].sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+
+    // تحديد الطابق الابتدائي
+    let firstShelf = item.shelf_id || '-';
+    for (const l of chrono) {
+        if (l.action_type === 'إدخال' && l.to_shelf) { firstShelf = l.to_shelf; break; }
+        if (l.action_type === 'نقل' && l.from_shelf) { firstShelf = l.from_shelf; break; }
+    }
+
+    const startIso = item.created_at || chrono[0]?.created_at || new Date().toISOString();
+    const segments = [];
+    let curShelf = firstShelf;
+    let curStart = startIso;
+
+    chrono.forEach(log => {
+        const m = extractAuditMeta(log);
+        let movedTo = null;
+        if (log.action_type === 'نقل' && log.to_shelf && log.to_shelf !== curShelf) {
+            movedTo = log.to_shelf;
+        } else if (log.action_type === 'تعديل') {
+            const shelfDiff = m.diff.find(d => d.field === 'shelf_id');
+            if (shelfDiff && shelfDiff.to && shelfDiff.to !== curShelf) movedTo = shelfDiff.to;
+        } else if (log.action_type === 'استرجاع' && log.to_shelf) {
+            movedTo = log.to_shelf;
+        }
+
+        if (movedTo) {
+            const endIso = log.created_at;
+            const durMs = Math.max(0, new Date(endIso).getTime() - new Date(curStart).getTime());
+            segments.push({
+                shelf: curShelf,
+                startIso: curStart,
+                endIso,
+                durationMs: durMs,
+                durationText: calcExactStay(curStart, endIso),
+                movedBy: m.actor,
+                isDelivered: false
+            });
+            curShelf = movedTo;
+            curStart = endIso;
+        }
+    });
+
+    const isDelivered = item.status === 'delivered';
+    const finalEndIso = isDelivered ? (item.delivered_at || new Date().toISOString()) : null;
+    const finalDurMs = Math.max(0, (finalEndIso ? new Date(finalEndIso).getTime() : Date.now()) - new Date(curStart).getTime());
+
+    segments.push({
+        shelf: curShelf || item.shelf_id || '-',
+        startIso: curStart,
+        endIso: finalEndIso,
+        durationMs: finalDurMs,
+        durationText: calcExactStay(curStart, finalEndIso),
+        movedBy: null,
+        isDelivered,
+        isCurrent: !isDelivered
+    });
+
+    const totalMs = Math.max(1, segments.reduce((sum, s) => sum + s.durationMs, 0));
+    return segments.map(s => ({ ...s, pct: Math.max(6, Math.round((s.durationMs / totalMs) * 100)) }));
+}
+
+// ------------------------------------------
+// 4. مقارنة قراءة الـ AI الأصلية بالبيانات الحالية
+// ------------------------------------------
+const AI_COMPARE_FIELDS = [
+    { key: 'tracking_number', label: 'رقم التتبع الرئيسي' },
+    { key: 'pkg_code', label: 'رمز الطرد (PKG)' },
+    { key: 'client_name', label: 'اسم العميل' },
+    { key: 'client_code', label: 'كود العميل' },
+    { key: 'weight_kg', label: 'الوزن (kg)' },
+    { key: 'cbm', label: 'الحجم (CBM)' },
+    { key: 'pkg_sequence', label: 'تسلسل الطرد' },
+    { key: 'packaging_type', label: 'نوع التغليف' },
+    { key: 'shipping_type', label: 'نوع الشحن' },
+    { key: 'goods_type', label: 'نوع البضاعة' }
+];
+
+function buildAiComparisonSectionHtml(item) {
+    const raw = item.ai_raw_data && typeof item.ai_raw_data === 'object' ? item.ai_raw_data : null;
+    const stickerUrl = item.ai_sticker_url || null;
+
+    let editedCount = 0;
+    let tableHtml = '';
+
+    if (raw) {
+        const rowsHtml = AI_COMPARE_FIELDS.map(f => {
+            const aiVal = raw[f.key] ?? '';
+            const curVal = item[f.key] ?? '';
+            const normAi = (f.key === 'weight_kg' || f.key === 'cbm') ? Number(aiVal || 0).toFixed(4) : String(aiVal).trim().toLowerCase();
+            const normCur = (f.key === 'weight_kg' || f.key === 'cbm') ? Number(curVal || 0).toFixed(4) : String(curVal).trim().toLowerCase();
+            const isChanged = normAi !== normCur;
+            if (isChanged) editedCount++;
+
+            return `
+                <tr class="${isChanged ? 'diff-changed' : ''}">
+                    <td><strong>${escHtml(f.label)}</strong></td>
+                    <td class="${isChanged ? 'diff-old' : ''}">${escHtml(aiVal === '' ? '(فارغ)' : String(aiVal))}</td>
+                    <td class="${isChanged ? 'diff-new' : ''}">${escHtml(curVal === '' ? '(فارغ)' : String(curVal))}</td>
+                    <td><span class="ai-status-pill ${isChanged ? 'edited' : 'same'}">${isChanged ? 'تم تعديله' : 'مطابق ✓'}</span></td>
+                </tr>
+            `;
+        }).join('');
+
+        tableHtml = `
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+                <span class="badge-source">${raw._deep_mode ? 'استخراج بالوضع العميق' : 'استخراج قياسي (AI + QR)'}</span>
+                <span class="ai-status-pill ${editedCount ? 'edited' : 'same'}">
+                    ${editedCount ? `تغيّر ${editedCount} حقل بعد قراءة الـ AI` : 'مطابق 100% لقراءة الـ AI الأصلية ✓'}
+                </span>
+            </div>
+            <table class="diff-table">
+                <thead>
+                    <tr><th>الحقل</th><th>قراءة الـ AI الخام (الأصلية)</th><th>البيانات الحالية</th><th>الحالة</th></tr>
+                </thead>
+                <tbody>${rowsHtml}</tbody>
+            </table>
+        `;
+    } else {
+        tableHtml = `
+            <div class="empty-msg" style="padding:18px;">
+                لم تُسجّل قراءة AI خام لهذه الشحنة (أُدخلت يدوياً أو قبل تفعيل أرشفة قراءة AI).
+            </div>
+        `;
+    }
+
+    const stickerBoxHtml = stickerUrl
+        ? `
+            <div class="sticker-preview-box">
+                <strong style="font-size:0.8rem;">صورة الستيكر الأصلي (AI)</strong>
+                <img src="${stickerUrl}" alt="الستيكر الأصلي" data-zoom-sticker="1" title="اضغط للتكبير بالحجم الكامل">
+                <small class="subtitle">اضغط على الصورة للتكبير والمطابقة</small>
+            </div>
+        `
+        : `
+            <div class="sticker-preview-box">
+                <strong style="font-size:0.8rem;">صورة الستيكر الأصلي</strong>
+                <div class="subtitle" style="padding:16px 6px;">لا توجد صورة ستيكر مؤرشفة بعد</div>
+                <label class="btn btn-secondary" style="font-size:0.76rem;padding:6px 10px;cursor:pointer;">
+                    📎 إرفاق صورة الستيكر الآن
+                    <input type="file" id="forensic-attach-sticker-input" data-ship-id="${item.id}" accept="image/*" hidden>
+                </label>
+            </div>
+        `;
+
+    return `
+        <div class="forensic-section" id="fsec-ai">
+            <div class="forensic-section-title">
+                <span>🤖 أرشفة الستيكر الأصلي ومقارنة قراءة الـ AI بالبيانات الحالية</span>
+            </div>
+            <div class="ai-compare-grid">
+                ${stickerBoxHtml}
+                <div>${tableHtml}</div>
+            </div>
+        </div>
+    `;
+}
+
+// ------------------------------------------
+// 5. سجل الملاحظات المتسلسل (Case Notes Thread — غير قابل للحذف)
+// ------------------------------------------
+const NOTE_CAT_META = {
+    general: { label: 'ملاحظة عامة', cls: '' },
+    damage:  { label: 'تلف / حالة التغليف', cls: 'cat-damage' },
+    client:  { label: 'تواصل مع العميل', cls: 'cat-client' },
+    admin:   { label: 'مراجعة إدارية', cls: 'cat-admin' }
+};
+
+function buildCaseNotesSectionHtml(item) {
+    const notes = Array.isArray(item.case_notes) ? item.case_notes : [];
+    const threadHtml = notes.length
+        ? notes.map(n => {
+            const cm = NOTE_CAT_META[n.category] || NOTE_CAT_META.general;
+            return `
+                <div class="case-note-item ${cm.cls}">
+                    <div class="case-note-head">
+                        <div>
+                            <span class="badge-actor">👤 ${escHtml(n.author || 'موظف')}${n.username ? ` (@${escHtml(n.username)})` : ''}</span>
+                            <span class="badge-source">${escHtml(cm.label)}</span>
+                        </div>
+                        <small class="audit-time">${formatDateExact(n.created_at)}</small>
+                    </div>
+                    <div class="case-note-text">${escHtml(n.text)}</div>
+                </div>
+            `;
+        }).join('')
+        : '<div class="empty-msg" style="padding:12px;">لا توجد ملاحظات موثّقة بعد — أضف أول ملاحظة بالأسفل لتُحفظ باسمك ووقتك بالثانية.</div>';
+
+    return `
+        <div class="forensic-section" id="fsec-notes">
+            <div class="forensic-section-title">
+                <span>💬 سجل الملاحظات المتسلسل (Case Notes — محمي ضد الحذف)</span>
+                <span class="badge">${notes.length} ملاحظة</span>
+            </div>
+            ${item.notes ? `<div class="shipment-meta" style="background:#f8fafc;padding:7px 10px;border-radius:8px;"><strong>ملاحظة البطاقة الأصلية:</strong> ${escHtml(item.notes)}</div>` : ''}
+            <div class="case-notes-thread">${threadHtml}</div>
+            <form class="case-note-form" id="forensic-add-note-form" data-ship-id="${item.id}">
+                <div class="case-note-form-row">
+                    <select id="forensic-note-category" style="max-width:200px;">
+                        <option value="general">ملاحظة عامة</option>
+                        <option value="damage">تلف / حالة التغليف</option>
+                        <option value="client">تواصل مع العميل</option>
+                        <option value="admin">مراجعة إدارية</option>
+                    </select>
+                    <small class="subtitle" style="align-self:center;">تُختم تلقائياً باسمك (${escHtml(currentUser?.display_name || 'النظام')}) ولا يمكن حذفها</small>
+                </div>
+                <textarea id="forensic-note-text" placeholder="اكتب ملاحظتك الموثّقة هنا (مثلاً: تم الاتصال بالعميل وأكد الاستلام غداً، أو الكرتون مبلل من الزاوية)..." required></textarea>
+                <div>
+                    <button type="submit" class="btn btn-primary" id="forensic-note-submit">➕ توثيق الملاحظة في السجل</button>
+                </div>
+            </form>
+        </div>
+    `;
+}
+
+// ------------------------------------------
+// 6. سياق العميل الكامل داخل البطاقة (360° Client View)
+// ------------------------------------------
+function buildClient360SectionHtml(item) {
+    const code = String(item.client_code || '').trim().toUpperCase();
+    const name = String(item.client_name || '').trim().toLowerCase();
+
+    if (!code && !name) {
+        return `
+            <div class="forensic-section" id="fsec-client360">
+                <div class="forensic-section-title"><span>👥 سياق العميل الكامل (360° Client View)</span></div>
+                <div class="empty-msg">لا يوجد اسم أو كود عميل لربط بقية الطرود.</div>
+            </div>
+        `;
+    }
+
+    const matchesClient = (x) => {
+        if (code && x.client_code && String(x.client_code).trim().toUpperCase() === code) return true;
+        if (!code && name && x.client_name && String(x.client_name).trim().toLowerCase() === name) return true;
+        return false;
+    };
+
+    const clientActive = shipments.filter(matchesClient);
+    const clientArchive = archive.filter(matchesClient);
+    const activeTotals = calculateUniqueTotals(clientActive);
+    const archiveTotals = calculateUniqueTotals(clientArchive);
+    const activeShelves = [...new Set(clientActive.map(s => s.shelf_id).filter(Boolean))];
+    const agingCount = clientActive.filter(s => isAging(s.created_at)).length;
+    const clientQuery = item.client_code || item.client_name || '';
+
+    const renderMiniRows = (list, isArch) => {
+        if (!list.length) return `<div class="empty-msg" style="padding:10px;">لا توجد طرود ${isArch ? 'سابقة في الأرشيف' : 'أخرى حالياً في المخزن'}</div>`;
+        return list.map(s => {
+            const isCur = s.id === item.id;
+            return `
+                <div class="client360-row ${isCur ? 'is-current' : ''}" ${isCur ? '' : `data-forensic-jump-ship="${s.id}"`} title="${isCur ? 'الطرد المعروض حالياً' : 'اضغط لفتح التفاصيل الدقيقة لهذا الطرد'}">
+                    <div>
+                        <strong>${escHtml(s.pkg_code || s.tracking_number)}</strong>
+                        ${isCur ? '<span class="badge-match" style="margin-right:4px;">المعروض حالياً</span>' : ''}
+                    </div>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                        <span class="spec-chip">${isArch ? `سُلّم: ${formatDate(s.delivered_at)}` : `طابق: ${escHtml(s.shelf_id)}`}</span>
+                        <span class="spec-chip">${Number(s.weight_kg || 0)} kg</span>
+                        <span class="spec-chip">${Number(s.cbm || 0)} CBM</span>
+                        <span class="spec-chip">طرد ${escHtml(s.pkg_sequence || '1/1')}</span>
+                        ${!isCur ? '<span style="color:#2563eb;font-weight:800;">فتح ←</span>' : ''}
+                    </div>
+                </div>
+            `;
+        }).join('');
+    };
+
+    return `
+        <div class="forensic-section" id="fsec-client360">
+            <div class="forensic-section-title">
+                <span>👥 سياق العميل الكامل (360°): ${escHtml(item.client_name || 'بدون اسم')} ${code ? `(${escHtml(code)})` : ''}</span>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    ${clientActive.length ? `<button type="button" class="btn-forensic" data-c360-locate="${escHtml(clientQuery)}">📍 عرض كل طروده على الخريطة</button>` : ''}
+                    ${clientActive.length ? `<button type="button" class="btn-forensic" data-c360-wa="${escHtml(clientQuery)}">💬 واتساب مجمّع للعميل</button>` : ''}
+                </div>
+            </div>
+            <div class="client360-kpis">
+                <div class="forensic-kv"><span>بالمخزن حالياً</span><strong>${clientActive.length} طرد (${activeTotals.totalWeight.toFixed(2)} kg | ${activeTotals.totalCbm.toFixed(4)} CBM)</strong></div>
+                <div class="forensic-kv"><span>مُسلّمة سابقاً (الأرشيف)</span><strong>${clientArchive.length} طرد (${archiveTotals.totalWeight.toFixed(2)} kg)</strong></div>
+                <div class="forensic-kv"><span>الرفوف المشغولة له الآن</span><strong>${activeShelves.length ? activeShelves.join(' ، ') : 'لا يوجد'}</strong></div>
+                <div class="forensic-kv"><span>طرود متأخرة له الآن</span><strong style="color:${agingCount ? '#dc2626' : '#16a34a'}">${agingCount} طرد</strong></div>
+            </div>
+            <div style="font-size:0.8rem;font-weight:700;color:#1e40af;margin-top:4px;">📦 طرود العميل الحالية في المخزن (${clientActive.length}) — اضغط على أي طرد للانتقال لملفه:</div>
+            <div class="client360-list">${renderMiniRows(clientActive, false)}</div>
+            <div style="font-size:0.8rem;font-weight:700;color:#475569;margin-top:6px;">📁 طرود العميل السابقة في الأرشيف (${clientArchive.length}):</div>
+            <div class="client360-list">${renderMiniRows(clientArchive.slice(0, 25), true)}</div>
+        </div>
+    `;
+}
+
+// ------------------------------------------
+// 7. ترقية نافذة التفاصيل الدقيقة (openShipmentForensic) لجمع الميزات الست معاً
+// ------------------------------------------
+const forensicNavTabs = document.getElementById('forensic-nav-tabs');
+const forensicBackBtn = document.getElementById('forensic-back-btn');
+const forensicHistoryStack = [];
+let currentForensicShipId = null;
+
+function updateForensicBackBtn() {
+    if (!forensicBackBtn) return;
+    forensicBackBtn.classList.toggle('hidden', forensicHistoryStack.length === 0);
+}
+
+forensicBackBtn?.addEventListener('click', () => {
+    const prevId = forensicHistoryStack.pop();
+    updateForensicBackBtn();
+    if (prevId) openShipmentForensic(prevId, { fromBack: true });
+});
+
+// التنقل السلس بين أقسام نافذة التفاصيل الدقيقة
+forensicNavTabs?.addEventListener('click', (e) => {
+    const pill = e.target.closest('.fnav-pill[data-fsec]');
+    if (!pill) return;
+    forensicNavTabs.querySelectorAll('.fnav-pill').forEach(p => p.classList.remove('active'));
+    pill.classList.add('active');
+    const sec = document.getElementById(pill.dataset.fsec);
+    if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+
+const _origOpenAuditLogForTabs = openAuditLogForensic;
+openAuditLogForensic = function(log) {
+    forensicHistoryStack.length = 0;
+    currentForensicShipId = null;
+    updateForensicBackBtn();
+    forensicNavTabs?.classList.add('hidden');
+    _origOpenAuditLogForTabs(log);
+};
+
+openShipmentForensic = function(shipId, opts = {}) {
+    const item = shipments.find(s => s.id === shipId) || archive.find(a => a.id === shipId);
+    if (!item) { showToast('تعذر العثور على بيانات الشحنة', 'error'); return; }
+
+    if (opts.pushHistory && currentForensicShipId && currentForensicShipId !== shipId) {
+        forensicHistoryStack.push(currentForensicShipId);
+    } else if (!opts.fromBack && !opts.keepStack) {
+        forensicHistoryStack.length = 0;
+    }
+    currentForensicShipId = shipId;
+    updateForensicBackBtn();
+    forensicNavTabs?.classList.remove('hidden');
+    forensicNavTabs?.querySelectorAll('.fnav-pill').forEach((p, idx) => p.classList.toggle('active', idx === 0));
+
+    const isArchived = item.status === 'delivered';
+    const room = shelfRegistry.get(item.shelf_id)?.room || '-';
+    const trk = String(item.tracking_number || '').toUpperCase();
+    const pkg = String(item.pkg_code || '').toUpperCase();
+    const siblings = trk ? [...shipments, ...archive].filter(x => (x.tracking_number || '').toUpperCase() === trk) : [item];
+    const ratio = (Number(item.cbm) > 0 && Number(item.weight_kg) > 0) ? `${(Number(item.weight_kg) / Number(item.cbm)).toFixed(1)} kg/m³` : '-';
+
+    const historyLogs = auditLogs.filter(l =>
+        (pkg && String(l.pkg_code || '').toUpperCase() === pkg) ||
+        (trk && String(l.tracking_number || '').toUpperCase() === trk && !String(l.pkg_code || '').toUpperCase().includes('PKG-'))
+    );
+
+    const anomalies = detectShipmentAnomalies(item);
+    const dwellSegments = computeShelfDwellHistory(item, historyLogs);
+    const dwellColors = ['#2563eb', '#7c3aed', '#ea580c', '#0891b2', '#16a34a', '#db2777'];
+    const dwellShelfList = dwellSegments.map(s => s.shelf).filter(sh => sh && sh !== '-');
+
+    forensicTitle.textContent = `🔍 الملف التفصيلي الشامل: ${item.pkg_code || item.tracking_number}`;
+    forensicSubtitle.textContent = `${item.client_name || 'بدون اسم'} | الحالة: ${isArchived ? 'مُسلّمة (الأرشيف)' : `داخل المخزن (طابق ${item.shelf_id})`}`;
+
+    // تجهيز التقرير النصي للنسخ
+    const reportLines = [
+        `=== الملف الجنائي الكامل للشحنة — الوسام إكسبريس ===`,
+        `رمز الطرد: ${item.pkg_code || '-'} | رقم التتبع: ${item.tracking_number || '-'}`,
+        `العميل: ${item.client_name || '-'} (${item.client_code || '-'})`,
+        `الحالة: ${isArchived ? 'مُسلّم' : 'بالمخزن'} | الطابق: ${item.shelf_id || '-'} (${room})`,
+        `الوزن: ${Number(item.weight_kg || 0)} kg | الحجم: ${Number(item.cbm || 0)} CBM | الكثافة: ${ratio}`,
+        `التسلسل: ${item.pkg_sequence || '1/1'} | التغليف: ${item.packaging_type || 'كيس'} | الشحن: ${item.shipping_type || '-'}`,
+        `تاريخ الإدخال: ${formatDateExact(item.created_at)} | التسليم: ${isArchived ? formatDateExact(item.delivered_at) : 'لم يُسلّم'}`,
+        `مدة البقاء الإجمالية: ${calcExactStay(item.created_at, item.delivered_at)}`,
+        `--- كاشف التناقضات (${anomalies.length}) ---`,
+        ...(anomalies.length ? anomalies.map(a => `• [${a.level === 'danger' ? 'حرج' : 'تنبيه'}] ${a.title}: ${a.detail}`) : ['✓ البيانات متسقة ولا توجد تناقضات']),
+        `--- رحلة البقاء بالرفوف ---`,
+        dwellSegments.map(s => `${s.shelf} (${s.durationText})`).join(' ← ') + (isArchived ? ' ← تسليم' : ''),
+        `--- سجل الملاحظات (${(item.case_notes || []).length}) ---`,
+        ...((item.case_notes || []).map(n => `• [${formatDateExact(n.created_at)}] ${n.author}: ${n.text}`))
+    ];
+
+    const anomalyBlockHtml = anomalies.length
+        ? `<div class="anomaly-list">${anomalies.map(a => `
+            <div class="anomaly-item ${a.level}">
+                <strong>${a.level === 'danger' ? '🚨' : '⚠️'} ${escHtml(a.title)}</strong>
+                <span>${escHtml(a.detail)}</span>
+            </div>`).join('')}</div>`
+        : `<div class="anomaly-ok-banner">✓ كاشف التناقضات: جميع قياسات وبيانات هذه الشحنة سليمة ومتسقة.</div>`;
+
+    const dwellHtml = `
+        <div class="forensic-section" id="fsec-dwell">
+            <div class="forensic-section-title">
+                <span>🧭 خريطة مدة البقاء في كل طابق (${dwellSegments.length} محطة)</span>
+                ${dwellShelfList.length ? `<button type="button" class="btn-forensic" data-draw-journey='${escHtml(JSON.stringify(dwellShelfList))}' data-journey-label="${escHtml(item.pkg_code || item.tracking_number)}">🗺️ رسم مسار التنقل على المجسم 3D</button>` : ''}
+            </div>
+            <div class="dwell-bar-track">
+                ${dwellSegments.map((s, i) => `<div class="dwell-bar-seg" style="width:${s.pct}%;background:${dwellColors[i % dwellColors.length]};" title="${escHtml(s.shelf)}: ${escHtml(s.durationText)} (${s.pct}%)"></div>`).join('')}
+            </div>
+            <div class="dwell-chain">
+                ${dwellSegments.map((s, i) => `
+                    ${i > 0 ? '<span class="dwell-arrow">←</span>' : ''}
+                    <div class="dwell-step-card" style="border-top-color:${dwellColors[i % dwellColors.length]}">
+                        <strong>طابق ${escHtml(s.shelf)}</strong>
+                        <span>${escHtml(s.durationText)}</span>
+                        <small>من: ${formatDate(s.startIso)}</small>
+                        <small>${s.endIso ? `إلى: ${formatDate(s.endIso)}` : 'مستمر حتى الآن'}</small>
+                    </div>
+                `).join('')}
+                ${isArchived ? `<span class="dwell-arrow">←</span><div class="dwell-step-card" style="border-top-color:#16a34a;"><strong>✓ تم التسليم</strong><span>${formatDate(item.delivered_at)}</span><small>أُرشف بنجاح</small></div>` : ''}
+            </div>
+        </div>
+    `;
+
+    const timelineHtml = !hasPerm('view_audit')
+        ? `<div class="empty-msg">عرض الخط الزمني الكامل يتطلب صلاحية «عرض سجل الحركات».</div>`
+        : historyLogs.length
+            ? `<div class="forensic-timeline">${historyLogs.map(log => {
+                const m = extractAuditMeta(log);
+                reportLines.push(`• [${formatDateExact(log.created_at)}] ${log.action_type} — ${m.actor} (${m.source}): ${m.cleanDetails}`);
+                return `
+                    <div class="timeline-entry">
+                        <div class="timeline-top">
+                            <div>
+                                <span class="audit-tag tag-${log.action_type}">${escHtml(log.action_type)}</span>
+                                <span class="badge-actor">👤 ${escHtml(m.actor)}${m.actorUsername ? ` (@${escHtml(m.actorUsername)})` : ''}</span>
+                                <span class="badge-source">${escHtml(m.source)}</span>
+                                <span class="badge-opid">${escHtml(m.opId)}</span>
+                            </div>
+                            <small class="audit-time">${formatDateExact(log.created_at)}</small>
+                        </div>
+                        <div class="shipment-meta">${escHtml(m.cleanDetails || '-')}</div>
+                        ${m.diff.length ? buildDiffTableHtml(m.diff) : ''}
+                    </div>
+                `;
+            }).join('')}</div>`
+            : `<div class="empty-msg">لا توجد حركات مسجّلة لهذا الطرد في السجل الحالي.</div>`;
+
+    const siblingsHtml = siblings.length > 1
+        ? `<div class="forensic-section">
+            <div class="forensic-section-title"><span>📦 الطرود الشقيقة لنفس رقم التتبع (${siblings.length} طرد)</span></div>
+            <div class="client360-list">${siblings.map(sb => {
+                const isCur = sb.id === item.id;
+                return `<div class="client360-row ${isCur ? 'is-current' : ''}" ${isCur ? '' : `data-forensic-jump-ship="${sb.id}"`}>
+                    <strong>${escHtml(sb.pkg_code)} ${isCur ? '(الحالي)' : ''}</strong>
+                    <div style="display:flex;gap:6px;"><span class="spec-chip">طرد ${escHtml(sb.pkg_sequence || '-')}</span><span class="spec-chip">${sb.status === 'delivered' ? 'مُسلّم' : `طابق ${escHtml(sb.shelf_id)}`}</span><span class="spec-chip">${Number(sb.weight_kg || 0)} kg</span></div>
+                </div>`;
+            }).join('')}</div>
+           </div>` : '';
+
+    const photoHtml = item.photo_url
+        ? `<div class="forensic-section">
+            <div class="forensic-section-title"><span>📸 صورة حالة الطرد الموثّقة</span></div>
+            <img src="${item.photo_url}" alt="صورة الطرد" style="max-height:240px;border-radius:10px;object-fit:contain;cursor:zoom-in;" data-zoom-photo="1">
+           </div>` : '';
+
+    lastForensicPlainReport = reportLines.join('\n');
+
+    forensicBody.innerHTML = `
+        <div class="forensic-section" id="fsec-overview">
+            <div class="forensic-section-title"><span>1. فحص التناقضات والبيانات التفصيلية للشحنة</span><span class="badge-opid">${escHtml(item.id)}</span></div>
+            ${anomalyBlockHtml}
+            <div class="forensic-kv-grid">
+                ${buildKV('رقم التتبع الرئيسي', item.tracking_number, true)}
+                ${buildKV('رمز الطرد الفريد (PKG)', item.pkg_code, true)}
+                ${buildKV('اسم العميل', item.client_name)}
+                ${buildKV('كود العميل', item.client_code, true)}
+                ${buildKV('الطابق الحالي / السابق', item.shelf_id)}
+                ${buildKV('الغرفة / القسم', room)}
+                ${buildKV('الحالة الحالية', isArchived ? 'مُسلّمة (الأرشيف)' : 'موجودة في المخزن')}
+                ${buildKV('الوزن (kg)', `${Number(item.weight_kg || 0).toFixed(3)} kg`)}
+                ${buildKV('الحجم (CBM)', `${Number(item.cbm || 0).toFixed(4)} CBM`)}
+                ${buildKV('الكثافة التقديرية', ratio, true)}
+                ${buildKV('تسلسل الطرد', item.pkg_sequence || '1/1')}
+                ${buildKV('نوع التغليف', item.packaging_type || 'كيس')}
+                ${buildKV('نوع الشحن', item.shipping_type)}
+                ${buildKV('نوع البضاعة', item.goods_type)}
+                ${buildKV('تاريخ الستيكر الأصلي', item.shipment_date)}
+                ${buildKV('وقت الإدخال الدقيق', formatDateExact(item.created_at))}
+                ${buildKV('وقت التسليم الدقيق', isArchived ? formatDateExact(item.delivered_at) : 'لم يُسلّم')}
+                ${buildKV('مدة البقاء الدقيقة', calcExactStay(item.created_at, item.delivered_at))}
+            </div>
+        </div>
+        ${buildAiComparisonSectionHtml(item)}
+        ${dwellHtml}
+        ${buildCaseNotesSectionHtml(item)}
+        ${buildClient360SectionHtml(item)}
+        ${photoHtml}
+        ${siblingsHtml}
+        <div class="forensic-section" id="fsec-timeline">
+            <div class="forensic-section-title"><span>📜 الخط الزمني الكامل لجميع حركات هذا الطرد (${historyLogs.length})</span></div>
+            ${timelineHtml}
+        </div>
+    `;
+
+    forensicBody.scrollTop = 0;
+    forensicModal.classList.remove('hidden');
+};
+
+// ------------------------------------------
+// 8. تفاعلات نافذة التفاصيل الدقيقة (الملاحظات، الستيكر، مسار 3D، والقفز بين طرود العميل)
+// ------------------------------------------
+forensicBody.addEventListener('click', (e) => {
+    // 1) القفز لملف طرد آخر من سياق العميل 360° أو الطرود الشقيقة
+    const jumpRow = e.target.closest('[data-forensic-jump-ship]');
+    if (jumpRow) {
+        openShipmentForensic(jumpRow.dataset.forensicJumpShip, { pushHistory: true });
+        return;
+    }
+
+    // 2) رسم مسار تنقلات الطرد على المجسم 3D
+    const journeyBtn = e.target.closest('button[data-draw-journey]');
+    if (journeyBtn) {
+        try {
+            const shelves = JSON.parse(journeyBtn.dataset.drawJourney);
+            forensicModal.classList.add('hidden');
+            drawShipmentJourney3D(shelves, journeyBtn.dataset.journeyLabel || '');
+        } catch (_) {}
+        return;
+    }
+
+    // 3) عرض جميع طرود العميل على الخريطة 3D
+    const locBtn = e.target.closest('button[data-c360-locate]');
+    if (locBtn) {
+        forensicModal.classList.add('hidden');
+        searchInput.value = locBtn.dataset.c360Locate;
+        searchInput.dispatchEvent(new Event('input'));
+        return;
+    }
+
+    // 4) نسخ رسالة واتساب مجمّعة لكل طرود العميل
+    const waBtn = e.target.closest('button[data-c360-wa]');
+    if (waBtn) {
+        const q = waBtn.dataset.c360Wa.toLowerCase();
+        const items = shipments.filter(s =>
+            (s.client_code && s.client_code.toLowerCase() === q) ||
+            (s.client_name && s.client_name.toLowerCase() === q)
+        );
+        if (items.length) copyWhatsAppMessage(items, items[0].client_name, items[0].client_code);
+        return;
+    }
+
+    // 5) تكبير صورة الستيكر أو صورة الطرد
+    const img = e.target.closest('img[data-zoom-sticker], img[data-zoom-photo]');
+    if (img) {
+        openPhotoViewer(img.alt || 'معاينة الصورة', img.src);
+    }
+});
+
+// إرفاق صورة الستيكر يدوياً لشحنة قديمة داخل نافذة التفاصيل الدقيقة
+forensicBody.addEventListener('change', async (e) => {
+    const input = e.target.closest('#forensic-attach-sticker-input');
+    if (!input || !input.files[0]) return;
+    const shipId = input.dataset.shipId;
+    const thumb = await compressImageToDataUrl(input.files[0], 420, 0.55);
+    if (!thumb) { showToast('تعذر قراءة الصورة', 'error'); return; }
+
+    const { error } = await supabaseClient
+        .from('shipments')
+        .update({ ai_sticker_url: thumb })
+        .eq('id', shipId);
+
+    if (error) {
+        showToast('تعذر حفظ الستيكر — تأكد من تشغيل SQL إضافة عمود ai_sticker_url', 'error');
+        return;
+    }
+
+    const item = shipments.find(s => s.id === shipId) || archive.find(a => a.id === shipId);
+    if (item) item.ai_sticker_url = thumb;
+    await logAudit('تعديل', {
+        tracking_number: item?.tracking_number, pkg_code: item?.pkg_code,
+        client_name: item?.client_name, client_code: item?.client_code,
+        to_shelf: item?.shelf_id, source: 'التفاصيل الدقيقة',
+        details: 'تم إرفاق وأرشفة صورة الستيكر الأصلي للطرد'
+    });
+    showToast('تم حفظ صورة الستيكر الأصلي بنجاح', 'success');
+    openShipmentForensic(shipId, { keepStack: true });
+});
+
+// إضافة ملاحظة متسلسلة جديدة محمية ضد الحذف
+forensicBody.addEventListener('submit', async (e) => {
+    const form = e.target.closest('#forensic-add-note-form');
+    if (!form) return;
+    e.preventDefault();
+
+    const shipId = form.dataset.shipId;
+    const textEl = form.querySelector('#forensic-note-text');
+    const catEl = form.querySelector('#forensic-note-category');
+    const submitBtn = form.querySelector('#forensic-note-submit');
+    const text = (textEl?.value || '').trim();
+    if (!text) return;
+
+    const item = shipments.find(s => s.id === shipId) || archive.find(a => a.id === shipId);
+    if (!item) return;
+
+    submitBtn.disabled = true;
+    const newNote = {
+        id: 'N-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5).toUpperCase(),
+        category: catEl?.value || 'general',
+        text,
+        author: currentUser?.display_name || 'النظام',
+        username: currentUser?.username || '',
+        created_at: new Date().toISOString()
+    };
+
+    const updatedNotes = [...(Array.isArray(item.case_notes) ? item.case_notes : []), newNote];
+    const { error } = await supabaseClient
+        .from('shipments')
+        .update({ case_notes: updatedNotes })
+        .eq('id', shipId);
+
+    if (error) {
+        submitBtn.disabled = false;
+        showToast('تعذر حفظ الملاحظة — تأكد من تشغيل SQL إضافة عمود case_notes', 'error');
+        return;
+    }
+
+    item.case_notes = updatedNotes;
+    const catLabel = (NOTE_CAT_META[newNote.category] || NOTE_CAT_META.general).label;
+    await logAudit('ملاحظة', {
+        tracking_number: item.tracking_number, pkg_code: item.pkg_code,
+        client_name: item.client_name, client_code: item.client_code,
+        to_shelf: item.shelf_id, source: 'سجل الملاحظات المتسلسل',
+        details: `[${catLabel}] ${text}`,
+        extra: { note_id: newNote.id, category: newNote.category }
+    });
+
+    showToast('تم توثيق الملاحظة بنجاح في السجل!', 'success');
+    await fetchAllData();
+    openShipmentForensic(shipId, { keepStack: true });
+});
+// إخفاء علامة ومسار الشحنة الـ 3D تلقائياً عند الضغط على زر Esc
+window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (forensicTrailGroup) {
+        clearForensicTrail3D();
+        const clearBtn = document.getElementById('clear-path-btn');
+        if (clearBtn && (typeof pathCurve === 'undefined' || !pathCurve)) {
+            clearBtn.classList.add('hidden');
+        }
+    }
+});
 
 
 buildEnvironment();

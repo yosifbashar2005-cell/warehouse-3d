@@ -125,7 +125,7 @@
                         <span class="pill-count hidden" id="radar-count-badge">0</span>
                     </button>
                     <button class="side-btn side-btn-alerts" id="open-alerts-btn">
-                        <span class="sb-label"><span class="sb-ico">⚠️</span>متأخرة / راجع / غير معلوم</span>
+                        <span class="sb-label"><span class="sb-ico">⚠️</span>متابعة وتناقضات الطرود</span>
                         <span class="pill-count hidden" id="alerts-count-badge">0</span>
                     </button>
                     <button class="side-btn side-btn-avatar" id="open-avatar-btn">
@@ -136,7 +136,7 @@
                         <span class="pill-status" id="heatmap-status-pill">إيقاف</span>
                     </button>
                     <button class="side-btn hidden" id="clear-path-btn">
-                        <span class="sb-label"><span class="sb-ico">🧭</span>إخفاء مسار التجميع</span>
+                        <span class="sb-label"><span class="sb-ico">🧭</span>إخفاء المسار 3D</span>
                     </button>
                 </div>
             </div>
@@ -279,6 +279,7 @@
             </div>
             <select id="drawer-filter-select" title="تصفية الطرود">
                 <option value="all">الكل</option>
+                <option value="anomaly">تناقضات ⚠️</option>
                 <option value="deep">الوضع العميق</option>
                 <option value="aging">متأخرة</option>
                 <option value="returned">راجع</option>
@@ -393,17 +394,18 @@
         </div>
     </div>
 
-    <!-- نافذة متابعة المتأخرة والراجعة وغير المعلومة -->
+    <!-- نافذة متابعة المتأخرة والراجعة وغير المعلومة والتناقضات -->
     <div id="alerts-modal" class="modal hidden">
         <div class="modal-content modal-large glass">
             <div class="modal-header">
-                <h2>⚠️ لوحة متابعة الطرود (متأخرة / راجع / غير معلوم)</h2>
+                <h2>⚠️ لوحة المتابعة وكاشف التناقضات (متأخرة / راجع / غير معلوم / تناقضات)</h2>
                 <button class="close-btn" id="close-alerts-modal">✕</button>
             </div>
-            <div class="alerts-tabs">
+            <div class="alerts-tabs alerts-tabs-4">
                 <button type="button" class="auth-tab active" data-atab="aging">المتأخرة (<span id="atab-aging-c">0</span>)</button>
                 <button type="button" class="auth-tab" data-atab="returned">الراجعة (<span id="atab-returned-c">0</span>)</button>
                 <button type="button" class="auth-tab" data-atab="unknown">غير المعلومة (<span id="atab-unknown-c">0</span>)</button>
+                <button type="button" class="auth-tab" data-atab="anomaly">تناقضات ⚠️ (<span id="atab-anomaly-c">0</span>)</button>
             </div>
             <div class="modal-body">
                 <div id="alerts-list" class="shipments-list"></div>
@@ -524,19 +526,31 @@
         </div>
     </div>
 
-    <!-- نافذة التفاصيل الدقيقة والملف الجنائي للشحنة أو الحركة -->
+    <!-- نافذة التفاصيل الدقيقة والملف الجنائي الشامل للشحنة أو الحركة -->
     <div id="forensic-modal" class="modal hidden">
         <div class="modal-content modal-large forensic-modal-card glass">
             <div class="modal-header">
-                <div>
-                    <h2 id="forensic-title">🔍 التفاصيل الدقيقة</h2>
-                    <span class="subtitle" id="forensic-subtitle">عرض كامل البيانات والخط الزمني لجميع الحركات</span>
+                <div class="forensic-header-right">
+                    <button type="button" class="btn btn-secondary hidden" id="forensic-back-btn" title="العودة للشحنة السابقة">→ رجوع</button>
+                    <div>
+                        <h2 id="forensic-title">🔍 التفاصيل الدقيقة</h2>
+                        <span class="subtitle" id="forensic-subtitle">عرض كامل البيانات والخط الزمني لجميع الحركات</span>
+                    </div>
                 </div>
                 <div class="header-actions">
                     <button type="button" class="btn btn-secondary" id="forensic-copy-btn">📋 نسخ التقرير الكامل</button>
                     <button type="button" class="btn btn-primary" id="forensic-print-btn">🖨️ طباعة البطاقة</button>
                     <button type="button" class="close-btn" id="close-forensic-modal">✕</button>
                 </div>
+            </div>
+            <!-- شريط التنقل السريع داخل نافذة التفاصيل الدقيقة -->
+            <div class="forensic-nav-tabs hidden" id="forensic-nav-tabs">
+                <button type="button" class="fnav-pill active" data-fsec="fsec-overview">📋 البيانات والتناقضات</button>
+                <button type="button" class="fnav-pill" data-fsec="fsec-ai">🤖 الستيكر ومقارنة AI</button>
+                <button type="button" class="fnav-pill" data-fsec="fsec-dwell">🧭 رحلة الرفوف 3D</button>
+                <button type="button" class="fnav-pill" data-fsec="fsec-notes">💬 سجل الملاحظات</button>
+                <button type="button" class="fnav-pill" data-fsec="fsec-client360">👥 سياق العميل 360°</button>
+                <button type="button" class="fnav-pill" data-fsec="fsec-timeline">📜 الخط الزمني</button>
             </div>
             <div class="modal-body forensic-body" id="forensic-body"></div>
         </div>
@@ -785,6 +799,7 @@
                     <option value="تسليم">تسليم</option>
                     <option value="استرجاع">استرجاع</option>
                     <option value="حذف">حذف</option>
+                    <option value="ملاحظة">ملاحظة موثّقة</option>
                     <option value="فشل فحص">فشل فحص / إدخال</option>
                     <option value="حذف من الفاشلة">حذف من الفاشلة</option>
                     <option value="إدارة موظفين">إدارة موظفين وصلاحيات</option>
