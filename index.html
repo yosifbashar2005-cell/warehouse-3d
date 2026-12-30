@@ -66,9 +66,11 @@
             <span class="badge badge-danger hidden" id="aging-alert-badge" title="شحنات متأخرة">0 متأخرة</span>
         </div>
 
-        <div class="search-box">
-            <input type="text" id="search-input" placeholder="ابحث بالاسم أو التتبع ثم اضغط Enter للتنقل بين الرفوف...">
-            <button id="clear-search-btn" title="مسح البحث">✕</button>
+        <!-- شريط البحث الشامل بكل المعلومات + زر دليل البحث -->
+        <div class="search-box search-box-pro">
+            <input type="text" id="search-input" placeholder="ابحث بأي معلومة (اسم، كود، تتبع، CBM، وزن، رف، بضاعة، ملاحظة)...">
+            <button type="button" id="search-help-btn" class="search-help-btn" title="بماذا أستطيع أن أبحث؟">؟</button>
+            <button type="button" id="clear-search-btn" title="مسح البحث">✕</button>
         </div>
 
         <!-- الوضع الليلي + المتواجدون الآن + حساب الموظف الحالي -->
@@ -84,6 +86,37 @@
             </div>
         </div>
     </header>
+
+    <!-- نافذة صغيرة (Popover) توضح جميع الحقول التي يمكنك البحث بها -->
+    <div id="search-help-popover" class="search-help-popover glass hidden">
+        <div class="presence-header">
+            <strong>🔎 دليل البحث الشامل الذكي</strong>
+            <button type="button" class="close-btn" id="close-search-help-btn">✕</button>
+        </div>
+        <div class="search-help-body">
+            <p class="subtitle">يمكنك كتابة أي معلومة (أو أكثر من كلمة معاً) للبحث الفوري في كل طرود المخزن:</p>
+            <div class="search-help-grid">
+                <div class="sh-item"><strong>👤 بيانات العميل</strong><span>الاسم الكامل أو جزء منه، أو كود العميل</span></div>
+                <div class="sh-item"><strong>🏷️ أرقام التتبع</strong><span>رقم التتبع الرئيسي أو رمز الطرد (PKG)</span></div>
+                <div class="sh-item"><strong>📍 الموقع والرف</strong><span>الطابق (A2, F1...) أو اسم الغرفة (الغرفة الأولى، المستودع 2)</span></div>
+                <div class="sh-item"><strong>⚖️ الوزن والحجم</strong><span>الوزن (kg) مثل <code>12.5</code> أو الحجم (CBM) مثل <code>0.15</code></span></div>
+                <div class="sh-item"><strong>📦 الشحن والبضاعة</strong><span>جوي، بحري، كرتون، كيس، راجع، أو نوع البضاعة</span></div>
+                <div class="sh-item"><strong>📝 التفاصيل والوقت</strong><span>التسلسل (<code>1/3</code>)، الملاحظات، أو تاريخ الإدخال</span></div>
+            </div>
+            <div class="search-quick-tags">
+                <span>بحث سريع بنقرة:</span>
+                <button type="button" class="sh-tag" data-quick-search="جوي">✈️ جوي</button>
+                <button type="button" class="sh-tag" data-quick-search="بحري">🚢 بحري</button>
+                <button type="button" class="sh-tag" data-quick-search="كرتون">📦 كرتون</button>
+                <button type="button" class="sh-tag" data-quick-search="كيس">🛍️ كيس</button>
+                <button type="button" class="sh-tag" data-quick-search="راجع">↩️ راجع</button>
+                <button type="button" class="sh-tag" data-quick-search="متأخر">⏰ متأخر</button>
+                <button type="button" class="sh-tag" data-quick-search="تناقض">⚠️ تناقض</button>
+                <button type="button" class="sh-tag" data-quick-search="غير معلوم">❓ غير معلوم</button>
+            </div>
+            <div class="sh-tip">💡 بعد ظهور النتائج، اضغط <strong>Enter</strong> للتنقل التلقائي بين الرفوف واحداً تلو الآخر.</div>
+        </div>
+    </div>
 
     <!-- قائمة المتواجدين الآن ونشاطهم المباشر -->
     <div id="presence-popover" class="presence-popover glass hidden">
@@ -118,7 +151,7 @@
                         <span class="sb-label"><span class="sb-ico">⚡</span>تسليم بالستيكر (AI)</span>
                     </button>
                     <button class="side-btn side-btn-clients" id="open-clients-btn">
-                        <span class="sb-label"><span class="sb-ico">👥</span>دليل العملاء الذكي</span>
+                        <span class="sb-label"><span class="sb-ico">👥</span>دليل العملاء والشحنات</span>
                     </button>
                     <button class="side-btn side-btn-radar" id="open-radar-btn">
                         <span class="sb-label"><span class="sb-ico">📡</span>رادار الشحنات الناقصة</span>
@@ -274,7 +307,7 @@
         <!-- شريط البحث والفلترة الداخلي -->
         <div class="drawer-search-bar">
             <div class="drawer-search-wrap">
-                <input type="text" id="drawer-search-input" placeholder="ابحث داخل هذا الطابق (اسم، تتبع، كود، ملاحظة)...">
+                <input type="text" id="drawer-search-input" placeholder="ابحث داخل الطابق (اسم، تتبع، كود، CBM، وزن، ملاحظة)...">
                 <button type="button" id="drawer-clear-search" class="hidden" title="مسح">✕</button>
             </div>
             <select id="drawer-filter-select" title="تصفية الطرود">
@@ -413,23 +446,45 @@
         </div>
     </div>
 
-    <!-- نافذة دليل العملاء الذكي -->
+    <!-- نافذة دليل العملاء والشحنات الشامل (مركز إدارة وتسليم الشحنات المميز) -->
     <div id="clients-modal" class="modal hidden">
-        <div class="modal-content modal-large glass">
+        <div class="modal-content modal-xlarge glass">
             <div class="modal-header">
-                <h2>👥 دليل العملاء الذكي (العملاء الحاليون في المخزن)</h2>
-                <button class="close-btn" id="close-clients-modal">✕</button>
+                <div class="forensic-header-right">
+                    <button type="button" class="btn btn-secondary hidden" id="clients-back-btn">→ عودة لقائمة العملاء</button>
+                    <div>
+                        <h2 id="clients-modal-title">👥 مركز العملاء والشحنات الشامل</h2>
+                        <span class="subtitle" id="clients-modal-subtitle">استعراض كل العملاء والشحنات مع النسخ، التفاصيل الدقيقة، والتسليم المباشر</span>
+                    </div>
+                </div>
+                <div class="header-actions">
+                    <div class="clients-mode-switch" id="clients-mode-switch">
+                        <button type="button" class="cmode-btn active" id="clients-view-grouped-btn">👥 حسب العميل</button>
+                        <button type="button" class="cmode-btn" id="clients-view-all-btn">📦 جميع الشحنات</button>
+                    </div>
+                    <button class="close-btn" id="close-clients-modal">✕</button>
+                </div>
             </div>
-            <div class="modal-toolbar">
-                <input type="text" id="clients-search-input" placeholder="ابحث باسم العميل أو كوده...">
+            <div class="modal-stats-bar">
+                <span>العملاء: <strong id="clients-stat-clients">0</strong></span>
+                <span>إجمالي الطرود: <strong id="clients-stat-pkgs" style="color:#1d4ed8">0</strong></span>
+                <span>إجمالي الوزن: <strong id="clients-stat-weight" class="text-orange">0 kg</strong></span>
+                <span>إجمالي الحجم: <strong id="clients-stat-cbm" class="text-green">0 CBM</strong></span>
+            </div>
+            <div class="modal-toolbar" id="clients-toolbar">
+                <input type="text" id="clients-search-input" placeholder="ابحث بأي معلومة (اسم العميل، كوده، رقم التتبع، PKG، الطابق، CBM، الوزن، البضاعة)...">
                 <select id="clients-sort-select">
                     <option value="count">ترتيب حسب: عدد الطرود</option>
                     <option value="weight">ترتيب حسب: الوزن (kg)</option>
                     <option value="cbm">ترتيب حسب: الحجم (CBM)</option>
+                    <option value="newest">ترتيب حسب: الأحدث إدخالاً</option>
                 </select>
             </div>
             <div class="modal-body">
+                <!-- عرض شبكة العملاء أو كل الشحنات -->
                 <div id="clients-list" class="clients-grid"></div>
+                <!-- عرض ملف شحنات العميل المختار بالتفصيل الكامل مع التسليم المباشر -->
+                <div id="clients-detail-view" class="clients-detail-view hidden"></div>
             </div>
         </div>
     </div>
@@ -455,12 +510,15 @@
         </div>
     </div>
 
-    <!-- نافذة التحليلات والرسوم البيانية (للأدمن فقط) -->
+    <!-- نافذة التحليلات والرسوم البيانية (للأدمن فقط + طباعة PDF احترافي) -->
     <div id="analytics-modal" class="modal hidden">
         <div class="modal-content modal-large glass">
             <div class="modal-header">
                 <h2>📊 لوحة التحليلات والرسوم البيانية (للمدير فقط)</h2>
-                <button class="close-btn" id="close-analytics-modal">✕</button>
+                <div class="header-actions">
+                    <button type="button" class="btn btn-danger" id="print-analytics-pdf-btn">📄 طباعة التقرير والرسوم PDF</button>
+                    <button class="close-btn" id="close-analytics-modal">✕</button>
+                </div>
             </div>
             <div class="modal-body analytics-grid">
                 <div class="chart-card">
@@ -472,7 +530,7 @@
                     <canvas id="chart-shipping-type"></canvas>
                 </div>
                 <div class="chart-card">
-                    <h3>إشغال الغرف (عدد الطرود)</h3>
+                    <h3>إشغال الغرف والرفوف (عدد الطرود)</h3>
                     <canvas id="chart-rooms"></canvas>
                 </div>
                 <div class="chart-card">
@@ -483,7 +541,7 @@
         </div>
     </div>
 
-    <!-- نافذة النسخ الاحتياطي والاستعادة (JSON + Excel + PDF احترافي — للأدمن فقط) -->
+    <!-- نافذة النسخ الاحتياطي والاستعادة (الموجود بالمخزن فقط + شامل لكل شيء — للأدمن فقط) -->
     <div id="backup-modal" class="modal hidden">
         <div class="modal-content modal-medium glass">
             <div class="modal-header">
@@ -491,68 +549,35 @@
                 <button class="close-btn" id="close-backup-modal">✕</button>
             </div>
             <div class="modal-body backup-body">
-                <div class="storage-card">
-                    <strong>1. تصدير نسخة احتياطية وتقارير كاملة</strong>
-                    <p class="subtitle">اختر الصيغة المناسبة لحفظ بيانات المخزن والأرشيف وسجل الحركات:</p>
+                <div class="storage-card backup-card-active">
+                    <strong>1. نسخة احتياطية للموجود بالمخزن فقط (الشحنات الحالية)</strong>
+                    <p class="subtitle">تصدير الشحنات الموجودة فعلياً على الرفوف الآن فقط بدون الأرشيف أو السجلات القديمة:</p>
                     <div class="backup-btn-grid">
-                        <button class="btn btn-primary" id="backup-json-btn">💾 نسخة احتياطية JSON</button>
-                        <button class="btn btn-success" id="backup-excel-btn">📗 ملف Excel شامل (3 أوراق)</button>
-                        <button class="btn btn-danger" id="backup-pdf-btn">📄 تقرير PDF احترافي منسّق</button>
+                        <button type="button" class="btn btn-primary" id="backup-active-json-btn">💾 JSON (المخزن فقط)</button>
+                        <button type="button" class="btn btn-success" id="backup-active-excel-btn">📗 Excel (المخزن فقط)</button>
+                        <button type="button" class="btn btn-danger" id="backup-active-pdf-btn">📄 PDF (المخزن فقط)</button>
+                    </div>
+                </div>
+
+                <div class="storage-card backup-card-full">
+                    <strong>2. نسخة احتياطية شاملة لكل شيء (كامل النظام)</strong>
+                    <p class="subtitle">تصدير شامل يضم: شحنات المخزن + أرشيف المُسلّمة + سجل الحركات الشامل + حسابات الموظفين:</p>
+                    <div class="backup-btn-grid">
+                        <button type="button" class="btn btn-primary" id="backup-json-btn">💾 JSON شامل لكل شيء</button>
+                        <button type="button" class="btn btn-success" id="backup-excel-btn">📗 Excel شامل (3 أوراق)</button>
+                        <button type="button" class="btn btn-danger" id="backup-pdf-btn">📄 PDF شامل احترافي</button>
                     </div>
                 </div>
 
                 <div class="storage-card">
-                    <strong>2. استعادة قاعدة البيانات من ملف JSON</strong>
-                    <p class="subtitle">يرفع الشحنات الموجودة في ملف النسخة الاحتياطية إلى قاعدة البيانات بأمان (بدون مسح السجلات الحالية).</p>
+                    <strong>3. استعادة قاعدة البيانات من ملف JSON</strong>
+                    <p class="subtitle">يدعم ملفات النسخ الاحتياطي (سواء المخزن فقط أو الشاملة) ويستعيد السجلات الناقصة بأمان بدون مسح الحالي.</p>
                     <label for="restore-json-input" class="btn btn-warning full-width">
                         📥 اختيار ملف JSON للاستعادة
                     </label>
                     <input type="file" id="restore-json-input" accept=".json" hidden>
                 </div>
             </div>
-        </div>
-    </div>
-
-    <!-- نافذة عرض صورة الطرد بالحجم الكامل -->
-    <div id="photo-viewer-modal" class="modal hidden">
-        <div class="modal-content modal-medium glass" style="text-align:center;">
-            <div class="modal-header">
-                <h2 id="photo-viewer-title">صورة حالة الطرد</h2>
-                <button class="close-btn" id="close-photo-viewer">✕</button>
-            </div>
-            <div class="modal-body">
-                <img id="photo-viewer-img" src="" alt="صورة الطرد" style="max-width:100%; max-height:70vh; border-radius:12px; object-fit:contain;">
-            </div>
-        </div>
-    </div>
-
-    <!-- نافذة التفاصيل الدقيقة والملف الجنائي الشامل للشحنة أو الحركة -->
-    <div id="forensic-modal" class="modal hidden">
-        <div class="modal-content modal-large forensic-modal-card glass">
-            <div class="modal-header">
-                <div class="forensic-header-right">
-                    <button type="button" class="btn btn-secondary hidden" id="forensic-back-btn" title="العودة للشحنة السابقة">→ رجوع</button>
-                    <div>
-                        <h2 id="forensic-title">🔍 التفاصيل الدقيقة</h2>
-                        <span class="subtitle" id="forensic-subtitle">عرض كامل البيانات والخط الزمني لجميع الحركات</span>
-                    </div>
-                </div>
-                <div class="header-actions">
-                    <button type="button" class="btn btn-secondary" id="forensic-copy-btn">📋 نسخ التقرير الكامل</button>
-                    <button type="button" class="btn btn-primary" id="forensic-print-btn">🖨️ طباعة البطاقة</button>
-                    <button type="button" class="close-btn" id="close-forensic-modal">✕</button>
-                </div>
-            </div>
-            <!-- شريط التنقل السريع داخل نافذة التفاصيل الدقيقة -->
-            <div class="forensic-nav-tabs hidden" id="forensic-nav-tabs">
-                <button type="button" class="fnav-pill active" data-fsec="fsec-overview">📋 البيانات والتناقضات</button>
-                <button type="button" class="fnav-pill" data-fsec="fsec-ai">🤖 الستيكر ومقارنة AI</button>
-                <button type="button" class="fnav-pill" data-fsec="fsec-dwell">🧭 رحلة الرفوف 3D</button>
-                <button type="button" class="fnav-pill" data-fsec="fsec-notes">💬 سجل الملاحظات</button>
-                <button type="button" class="fnav-pill" data-fsec="fsec-client360">👥 سياق العميل 360°</button>
-                <button type="button" class="fnav-pill" data-fsec="fsec-timeline">📜 الخط الزمني</button>
-            </div>
-            <div class="modal-body forensic-body" id="forensic-body"></div>
         </div>
     </div>
 
@@ -738,23 +763,6 @@
         </div>
     </div>
 
-    <!-- نافذة الحوار العصرية الموحدة -->
-    <div id="custom-dialog-modal" class="modal dialog-overlay hidden">
-        <div class="dialog-card glass">
-            <div id="dialog-icon" class="dialog-icon info">!</div>
-            <h3 id="dialog-title" class="dialog-title">تأكيد العملية</h3>
-            <p id="dialog-message" class="dialog-message"></p>
-            <div id="dialog-input-wrap" class="dialog-input-wrap hidden">
-                <input type="text" id="dialog-input" placeholder="" autocomplete="off">
-                <select id="dialog-select" class="hidden"></select>
-            </div>
-            <div class="dialog-actions">
-                <button type="button" class="btn btn-secondary" id="dialog-cancel-btn">إلغاء</button>
-                <button type="button" class="btn btn-primary" id="dialog-confirm-btn">تأكيد</button>
-            </div>
-        </div>
-    </div>
-
     <!-- نافذة الشحنات الفاشلة -->
     <div id="failed-modal" class="modal hidden">
         <div class="modal-content modal-large glass">
@@ -846,7 +854,7 @@
                 <span>الحجم المُسلّم: <strong id="arch-stat-cbm">0 CBM</strong></span>
             </div>
             <div class="modal-toolbar">
-                <input type="text" id="archive-search-input" placeholder="ابحث في الأرشيف برقم الشحنة، كود العميل، الاسم، أو الطابق...">
+                <input type="text" id="archive-search-input" placeholder="ابحث في الأرشيف بأي معلومة (رقم الشحنة، العميل، الكود، الطابق، الوزن، CBM)...">
                 <select id="archive-date-filter">
                     <option value="all">كل الأوقات</option>
                     <option value="today">اليوم</option>
@@ -937,6 +945,70 @@
                 <input type="number" id="aging-days-input" min="1" max="365" value="15">
 
                 <button class="btn btn-primary full-width" id="save-settings-btn">حفظ الإعدادات</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- =========================================================================
+         النوافذ ذات الأولوية القصوى (موضوعة في آخر الصفحة لتظهر دائماً فوق سجل الحركات والأرشيف)
+         ========================================================================= -->
+
+    <!-- نافذة التفاصيل الدقيقة والملف الجنائي الشامل للشحنة أو الحركة -->
+    <div id="forensic-modal" class="modal modal-top-layer hidden">
+        <div class="modal-content modal-large forensic-modal-card glass">
+            <div class="modal-header">
+                <div class="forensic-header-right">
+                    <button type="button" class="btn btn-secondary hidden" id="forensic-back-btn" title="العودة للشحنة السابقة">→ رجوع</button>
+                    <div>
+                        <h2 id="forensic-title">🔍 التفاصيل الدقيقة</h2>
+                        <span class="subtitle" id="forensic-subtitle">عرض كامل البيانات والخط الزمني لجميع الحركات</span>
+                    </div>
+                </div>
+                <div class="header-actions">
+                    <button type="button" class="btn btn-secondary" id="forensic-copy-btn">📋 نسخ التقرير الكامل</button>
+                    <button type="button" class="btn btn-primary" id="forensic-print-btn">🖨️ طباعة البطاقة</button>
+                    <button type="button" class="close-btn" id="close-forensic-modal">✕</button>
+                </div>
+            </div>
+            <!-- شريط التنقل السريع داخل نافذة التفاصيل الدقيقة -->
+            <div class="forensic-nav-tabs hidden" id="forensic-nav-tabs">
+                <button type="button" class="fnav-pill active" data-fsec="fsec-overview">📋 البيانات والتناقضات</button>
+                <button type="button" class="fnav-pill" data-fsec="fsec-ai">🤖 الستيكر ومقارنة AI</button>
+                <button type="button" class="fnav-pill" data-fsec="fsec-dwell">🧭 رحلة الرفوف 3D</button>
+                <button type="button" class="fnav-pill" data-fsec="fsec-notes">💬 سجل الملاحظات</button>
+                <button type="button" class="fnav-pill" data-fsec="fsec-client360">👥 سياق العميل 360°</button>
+                <button type="button" class="fnav-pill" data-fsec="fsec-timeline">📜 الخط الزمني</button>
+            </div>
+            <div class="modal-body forensic-body" id="forensic-body"></div>
+        </div>
+    </div>
+
+    <!-- نافذة عرض صورة الطرد بالحجم الكامل (فوق التفاصيل الدقيقة) -->
+    <div id="photo-viewer-modal" class="modal modal-super-layer hidden">
+        <div class="modal-content modal-medium glass" style="text-align:center;">
+            <div class="modal-header">
+                <h2 id="photo-viewer-title">صورة حالة الطرد</h2>
+                <button class="close-btn" id="close-photo-viewer">✕</button>
+            </div>
+            <div class="modal-body">
+                <img id="photo-viewer-img" src="" alt="صورة الطرد" style="max-width:100%; max-height:70vh; border-radius:12px; object-fit:contain;">
+            </div>
+        </div>
+    </div>
+
+    <!-- نافذة الحوار العصرية الموحدة (فوق كل النوافذ دائماً) -->
+    <div id="custom-dialog-modal" class="modal dialog-overlay hidden">
+        <div class="dialog-card glass">
+            <div id="dialog-icon" class="dialog-icon info">!</div>
+            <h3 id="dialog-title" class="dialog-title">تأكيد العملية</h3>
+            <p id="dialog-message" class="dialog-message"></p>
+            <div id="dialog-input-wrap" class="dialog-input-wrap hidden">
+                <input type="text" id="dialog-input" placeholder="" autocomplete="off">
+                <select id="dialog-select" class="hidden"></select>
+            </div>
+            <div class="dialog-actions">
+                <button type="button" class="btn btn-secondary" id="dialog-cancel-btn">إلغاء</button>
+                <button type="button" class="btn btn-primary" id="dialog-confirm-btn">تأكيد</button>
             </div>
         </div>
     </div>

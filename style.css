@@ -2134,16 +2134,296 @@ body.dark-mode .diff-table tr.diff-changed td.diff-new {
     color: #6ee7b7;
 }
 /* ==========================================
-   تطويرات التفاصيل الدقيقة (الستيكر + التناقضات + الملاحظات + رحلة الرفوف + العميل 360°)
+   1. إصلاح طبقات النوافذ (التفاصيل الدقيقة والصور والتأكيد فوق الجميع دائماً)
+   ========================================== */
+.modal-top-layer {
+    z-index: 75 !important;
+}
+
+.modal-super-layer {
+    z-index: 85 !important;
+}
+
+.dialog-overlay {
+    z-index: 95 !important;
+}
+
+.toast-stack {
+    z-index: 120 !important;
+}
+
+/* ==========================================
+   2. شريط البحث الشامل + نافذة دليل البحث (؟)
+   ========================================== */
+.search-box-pro input {
+    padding: 9px 14px 9px 74px;
+}
+
+.search-help-btn {
+    position: absolute;
+    left: 36px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 1px solid #bfdbfe;
+    background: #eff6ff;
+    color: #1d4ed8;
+    font-size: 0.8rem;
+    font-weight: 800;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.2s ease;
+}
+
+.search-help-btn:hover,
+.search-help-btn.active {
+    background: #2563eb;
+    color: #ffffff;
+    border-color: #2563eb;
+    transform: translateY(-50%) scale(1.08);
+}
+
+.search-help-popover {
+    position: fixed;
+    top: 74px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 560px;
+    max-width: calc(100vw - 28px);
+    z-index: 40;
+    border-radius: 16px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    box-shadow: 0 18px 45px rgba(15, 23, 42, 0.22);
+    animation: dialogPopIn 0.2s ease;
+}
+
+.search-help-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.search-help-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+}
+
+.sh-item {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-right: 3px solid #2563eb;
+    border-radius: 10px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.sh-item strong {
+    font-size: 0.8rem;
+    color: #0f172a;
+}
+
+.sh-item span {
+    font-size: 0.74rem;
+    color: #475569;
+    line-height: 1.4;
+}
+
+.sh-item code {
+    background: #e2e8f0;
+    color: #1e3a8a;
+    padding: 1px 5px;
+    border-radius: 5px;
+    font-family: Consolas, monospace;
+    font-size: 0.72rem;
+}
+
+.search-quick-tags {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.76rem;
+    font-weight: 700;
+    color: #334155;
+}
+
+.sh-tag {
+    background: #eff6ff;
+    color: #1d4ed8;
+    border: 1px solid #bfdbfe;
+    border-radius: 16px;
+    padding: 4px 10px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.18s ease;
+}
+
+.sh-tag:hover {
+    background: #2563eb;
+    color: #ffffff;
+    border-color: #2563eb;
+}
+
+.sh-tip {
+    background: #f0fdf4;
+    border: 1px dashed #86efac;
+    color: #166534;
+    padding: 7px 10px;
+    border-radius: 9px;
+    font-size: 0.76rem;
+    text-align: center;
+}
+
+/* ==========================================
+   3. زر نسخ رقم الشحنة الرئيسية
+   ========================================== */
+.btn-copy-trk {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: #ecfeff;
+    color: #0e7490;
+    border: 1px solid #67e8f9;
+    padding: 3px 9px;
+    border-radius: 8px;
+    font-size: 0.73rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.18s ease;
+    white-space: nowrap;
+}
+
+.btn-copy-trk:hover {
+    background: #0891b2;
+    color: #ffffff;
+    border-color: #0891b2;
+    transform: translateY(-1px);
+}
+
+.btn-copy-trk.copied {
+    background: #16a34a !important;
+    color: #ffffff !important;
+    border-color: #16a34a !important;
+}
+
+/* ==========================================
+   4. مركز العملاء والشحنات الشامل (Clients & Shipments Hub)
+   ========================================== */
+.modal-xlarge {
+    max-width: 1120px !important;
+    width: 96vw;
+}
+
+.clients-mode-switch {
+    display: inline-flex;
+    background: #e2e8f0;
+    padding: 3px;
+    border-radius: 10px;
+    gap: 4px;
+}
+
+.cmode-btn {
+    border: none;
+    background: transparent;
+    color: #475569;
+    padding: 6px 12px;
+    border-radius: 8px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.cmode-btn.active {
+    background: #ffffff;
+    color: #1d4ed8;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.1);
+}
+
+.clients-all-mode {
+    display: grid !important;
+    grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)) !important;
+    gap: 12px !important;
+}
+
+.clients-detail-view {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.client-hub-hero {
+    background: linear-gradient(135deg, #eff6ff, #f8fafc);
+    border: 1px solid #bfdbfe;
+    border-right: 5px solid #2563eb;
+    border-radius: 14px;
+    padding: 14px 16px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+}
+
+.client-hub-hero-info h3 {
+    font-size: 1.12rem;
+    color: #0f172a;
+    margin-bottom: 4px;
+}
+
+.client-hub-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.client-hub-ship-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+    gap: 12px;
+}
+
+.client-dir-card-actions {
+    display: flex;
+    gap: 6px;
+    padding-top: 6px;
+    border-top: 1px dashed #e2e8f0;
+    margin-top: auto;
+}
+
+.client-dir-card-actions .btn {
+    flex: 1;
+    padding: 6px 8px;
+    font-size: 0.74rem;
+}
+
+/* ==========================================
+   5. بطاقات النسخ الاحتياطي (المخزن فقط vs الشامل)
+   ========================================== */
+.backup-card-active {
+    border-right: 4px solid #16a34a !important;
+}
+
+.backup-card-full {
+    border-right: 4px solid #2563eb !important;
+}
+
+/* ==========================================
+   6. تطويرات التفاصيل الدقيقة (التناقضات + الستيكر + الملاحظات + رحلة الرفوف + 360°)
    ========================================== */
 .alerts-tabs-4 {
     grid-template-columns: repeat(4, 1fr);
-}
-
-@media (max-width: 640px) {
-    .alerts-tabs-4 {
-        grid-template-columns: repeat(2, 1fr);
-    }
 }
 
 .forensic-header-right {
@@ -2186,7 +2466,6 @@ body.dark-mode .diff-table tr.diff-changed td.diff-new {
     box-shadow: 0 3px 10px rgba(37, 99, 235, 0.28);
 }
 
-/* 1. كاشف التناقضات التلقائي */
 .badge-anomaly {
     background: #fef3c7;
     color: #b45309;
@@ -2245,18 +2524,11 @@ body.dark-mode .diff-table tr.diff-changed td.diff-new {
     color: #92400e;
 }
 
-/* 2. أرشفة صورة الستيكر الأصلي ومقارنة الـ AI */
 .ai-compare-grid {
     display: grid;
     grid-template-columns: 240px 1fr;
     gap: 14px;
     align-items: start;
-}
-
-@media (max-width: 760px) {
-    .ai-compare-grid {
-        grid-template-columns: 1fr;
-    }
 }
 
 .sticker-preview-box {
@@ -2288,17 +2560,9 @@ body.dark-mode .diff-table tr.diff-changed td.diff-new {
     font-weight: 700;
 }
 
-.ai-status-pill.same {
-    background: #dcfce7;
-    color: #166534;
-}
+.ai-status-pill.same { background: #dcfce7; color: #166534; }
+.ai-status-pill.edited { background: #fef3c7; color: #b45309; }
 
-.ai-status-pill.edited {
-    background: #fef3c7;
-    color: #b45309;
-}
-
-/* 3. خريطة مدة البقاء في كل طابق (Shelf Dwell History) */
 .dwell-bar-track {
     display: flex;
     width: 100%;
@@ -2313,10 +2577,6 @@ body.dark-mode .diff-table tr.diff-changed td.diff-new {
     height: 100%;
     min-width: 12px;
     transition: opacity 0.2s;
-}
-
-.dwell-bar-seg:hover {
-    opacity: 0.85;
 }
 
 .dwell-chain {
@@ -2339,29 +2599,11 @@ body.dark-mode .diff-table tr.diff-changed td.diff-new {
     gap: 2px;
 }
 
-.dwell-step-card strong {
-    font-size: 0.92rem;
-    color: #0f172a;
-}
+.dwell-step-card strong { font-size: 0.92rem; color: #0f172a; }
+.dwell-step-card span { font-size: 0.76rem; color: #2563eb; font-weight: 700; }
+.dwell-step-card small { font-size: 0.69rem; color: #64748b; }
+.dwell-arrow { font-size: 1.15rem; font-weight: 800; color: #94a3b8; }
 
-.dwell-step-card span {
-    font-size: 0.76rem;
-    color: #2563eb;
-    font-weight: 700;
-}
-
-.dwell-step-card small {
-    font-size: 0.69rem;
-    color: #64748b;
-}
-
-.dwell-arrow {
-    font-size: 1.15rem;
-    font-weight: 800;
-    color: #94a3b8;
-}
-
-/* 4. سجل الملاحظات المتسلسل (Case Notes Thread) */
 .case-notes-thread {
     display: flex;
     flex-direction: column;
@@ -2429,7 +2671,6 @@ body.dark-mode .diff-table tr.diff-changed td.diff-new {
     font-size: 0.84rem;
 }
 
-/* 5. سياق العميل الكامل (360° Client View) */
 .client360-kpis {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -2471,7 +2712,81 @@ body.dark-mode .diff-table tr.diff-changed td.diff-new {
     cursor: default;
 }
 
-/* دعم الوضع الليلي لجميع العناصر الجديدة */
+.tag-ملاحظة {
+    background: #e0e7ff;
+    color: #3730a3;
+}
+
+/* ==========================================
+   7. دعم الوضع الليلي والموبايل لكل الإضافات الجديدة
+   ========================================== */
+body.dark-mode .search-help-btn {
+    background: #1e293b;
+    border-color: #334155;
+    color: #93c5fd;
+}
+
+body.dark-mode .sh-item,
+body.dark-mode .sticker-preview-box,
+body.dark-mode .dwell-step-card,
+body.dark-mode .case-note-item,
+body.dark-mode .case-note-form,
+body.dark-mode .client360-row,
+body.dark-mode .client-hub-hero {
+    background: #0f172a !important;
+    border-color: #334155 !important;
+    color: #e2e8f0 !important;
+}
+
+body.dark-mode .sh-item strong,
+body.dark-mode .dwell-step-card strong,
+body.dark-mode .case-note-text,
+body.dark-mode .client-hub-hero-info h3 {
+    color: #f8fafc !important;
+}
+
+body.dark-mode .sh-item span {
+    color: #94a3b8;
+}
+
+body.dark-mode .sh-item code {
+    background: #1e293b;
+    color: #93c5fd;
+}
+
+body.dark-mode .sh-tag {
+    background: #1e293b;
+    border-color: #334155;
+    color: #93c5fd;
+}
+
+body.dark-mode .sh-tip,
+body.dark-mode .anomaly-ok-banner {
+    background: #064e3b;
+    border-color: #10b981;
+    color: #a7f3d0;
+}
+
+body.dark-mode .btn-copy-trk {
+    background: #083344;
+    border-color: #0e7490;
+    color: #67e8f9;
+}
+
+body.dark-mode .clients-mode-switch {
+    background: #0f172a;
+    border: 1px solid #334155;
+}
+
+body.dark-mode .cmode-btn {
+    color: #94a3b8;
+}
+
+body.dark-mode .cmode-btn.active {
+    background: #1e293b;
+    color: #60a5fa;
+}
+
 body.dark-mode .forensic-nav-tabs {
     background: #0f172a;
     border-color: #1e293b;
@@ -2481,27 +2796,6 @@ body.dark-mode .fnav-pill {
     background: #1e293b;
     color: #e2e8f0;
     border-color: #334155;
-}
-
-body.dark-mode .sticker-preview-box,
-body.dark-mode .dwell-step-card,
-body.dark-mode .case-note-item,
-body.dark-mode .case-note-form,
-body.dark-mode .client360-row {
-    background: #0f172a !important;
-    border-color: #334155 !important;
-    color: #e2e8f0 !important;
-}
-
-body.dark-mode .dwell-step-card strong,
-body.dark-mode .case-note-text {
-    color: #f8fafc !important;
-}
-
-body.dark-mode .anomaly-ok-banner {
-    background: #064e3b;
-    border-color: #10b981;
-    color: #a7f3d0;
 }
 
 body.dark-mode .anomaly-item.danger {
@@ -2519,4 +2813,16 @@ body.dark-mode .anomaly-item.warning {
 body.dark-mode .client360-row.is-current {
     background: #064e3b !important;
     border-color: #10b981 !important;
+}
+
+@media (max-width: 760px) {
+    .search-help-grid,
+    .ai-compare-grid,
+    .client-hub-ship-grid,
+    .clients-all-mode {
+        grid-template-columns: 1fr !important;
+    }
+    .alerts-tabs-4 {
+        grid-template-columns: repeat(2, 1fr);
+    }
 }
