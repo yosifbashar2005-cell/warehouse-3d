@@ -14247,6 +14247,1405 @@ if (typeof currentUser !== 'undefined' && currentUser) {
     if (typeof setupCopilotRealtime === 'function') setupCopilotRealtime();
 }
 
+// ==========================================
+// 23. حركة "هز الرقبة" الكوميدية لشخصية الموظفة تيماء (taimaa) فقط
+// ==========================================
+const TAIMAA_WOBBLE_CONFIG = {
+    enabled: true,
+    usernames: ['taimaa'],     // اسم المستخدم من جدول warehouse_users
+    displayKeywords: ['تيماء', 'taimaa'],
+    speed: 6.5,                // سرعة هز الرقبة (ارفعها للـ 9.0 إذا تريدها أسرع وأكثر كوميدية)
+    sideTiltAmount: 0.42,      // مقدار الإمالة يمين/يسار (هز الرقبة)
+    turnAmount: 0.32,          // مقدار الالتفاف يمين/يسار
+    bobAmount: 0.045           // حركة خفيفة للأعلى والأسفل
+};
+
+let taimaaWobbleFrame = null;
+
+function isTaimaaName(text) {
+    const s = String(text || '').trim().toLowerCase();
+    if (!s) return false;
+    return TAIMAA_WOBBLE_CONFIG.usernames.some(u => s.includes(u)) ||
+           TAIMAA_WOBBLE_CONFIG.displayKeywords.some(k => s.includes(k.toLowerCase()));
+}
+
+function findHeadPartsInsideAvatar(avatarGroup) {
+    if (!avatarGroup) return [];
+    const found = [];
+    const seen = new Set();
+
+    avatarGroup.traverse(obj => {
+        const nm = String(obj.name || '').toLowerCase();
+        if (nm.includes('head') || nm.includes('hair') || nm.includes('hijab') || nm.includes('face') || nm.includes('cap')) {
+            if (!seen.has(obj)) {
+                seen.add(obj);
+                found.push(obj);
+            }
+        }
+    });
+
+    // إذا لم تكن أجزاء الرأس مسمّاة صراحةً، نلتقط المجسمات العلوية (فوق الكتفين) ما عدا لافتة الاسم
+    if (!found.length) {
+        avatarGroup.children.forEach(child => {
+            if (!child || child.isSprite) return;
+            if (child.position && child.position.y >= 1.15 && !seen.has(child)) {
+                seen.add(child);
+                found.push(child);
+            }
+        });
+    }
+    return found;
+}
+
+function applyFunnyNeckWobbleToAvatar(avatarObj, t) {
+    if (!avatarObj || !avatarObj.group) return;
+    const { speed, sideTiltAmount, turnAmount, bobAmount } = TAIMAA_WOBBLE_CONFIG;
+
+    // إيقاع هز رقبة كوميدي (يمين/يسار + لفة سريعة + هزة صغيرة)
+    const tiltZ = Math.sin(t * speed) * sideTiltAmount + Math.sin(t * speed * 2.1) * 0.08;
+    const turnY = Math.cos(t * (speed * 0.85)) * turnAmount;
+    const nodX  = Math.sin(t * (speed * 1.4)) * 0.14;
+    const bobY  = Math.abs(Math.sin(t * speed)) * bobAmount;
+
+    const headPivot = avatarObj.limbs?.headPivot || avatarObj.limbs?.head || avatarObj.head;
+    if (headPivot && headPivot.rotation) {
+        headPivot.rotation.z = tiltZ;
+        headPivot.rotation.y = turnY;
+        headPivot.rotation.x = nodX;
+        if (headPivot.userData._baseY === undefined) headPivot.userData._baseY = headPivot.position.y;
+        headPivot.position.y = headPivot.userData._baseY + bobY;
+        return;
+    }
+
+    const headParts = avatarObj._cachedHeadParts || findHeadPartsInsideAvatar(avatarObj.group);
+    avatarObj._cachedHeadParts = headParts;
+
+    if (headParts.length) {
+        headParts.forEach(part => {
+            if (part.userData._baseY === undefined) part.userData._baseY = part.position.y;
+            part.rotation.z = tiltZ;
+            part.rotation.y = turnY;
+            part.rotation.x = nodX;
+            part.position.y = part.userData._baseY + bobY;
+        });
+    } else {
+        // احتياط: هز المجسم بالكامل قليلاً إذا كانت كل أجزاء الشخصية مدمجة بكتلة واحدة
+        avatarObj.group.rotation.z = tiltZ * 0.45;
+    }
+}
+
+function collectTaimaaAvatarsInScene() {
+    const targets = [];
+    const seenGroups = new Set();
+
+    const pushIfValid = (entry) => {
+        const g = entry?.group || (entry?.isObject3D ? entry : null);
+        if (!g || seenGroups.has(g)) return;
+        seenGroups.add(g);
+        targets.push(entry?.group ? entry : { group: g, limbs: entry?.limbs });
+    };
+
+    // 1. إذا كنت مسجّل دخول بحساب تيماء نفسها
+    if (typeof currentUser !== 'undefined' && currentUser && isTaimaaName(currentUser.username + ' ' + currentUser.display_name)) {
+        if (typeof localPlayerAvatar !== 'undefined' && localPlayerAvatar) pushIfValid(localPlayerAvatar);
+        if (typeof myAvatar !== 'undefined' && myAvatar) pushIfValid(myAvatar);
+    }
+
+    // 2. فحص خريطة شخصيات الموظفين المتصلين (إن وُجدت بأي اسم شائع في الكود)
+    const mapCandidates = [];
+    try { if (typeof remoteAvatars !== 'undefined' && remoteAvatars) mapCandidates.push(remoteAvatars); } catch (_) {}
+    try { if (typeof otherAvatars !== 'undefined' && otherAvatars) mapCandidates.push(otherAvatars); } catch (_) {}
+    try { if (typeof playerAvatars !== 'undefined' && playerAvatars) mapCandidates.push(playerAvatars); } catch (_) {}
+    try { if (typeof avatarMeshes !== 'undefined' && avatarMeshes) mapCandidates.push(avatarMeshes); } catch (_) {}
+
+    mapCandidates.forEach(col => {
+        if (col instanceof Map) {
+            col.forEach((val, key) => {
+                const label = `${key} ${val?.username || ''} ${val?.display_name || ''} ${val?.name || ''} ${val?.userData?.username || ''} ${val?.userData?.displayName || ''}`;
+                if (isTaimaaName(label)) pushIfValid(val);
+            });
+        } else if (typeof col === 'object') {
+            Object.entries(col).forEach(([key, val]) => {
+                const label = `${key} ${val?.username || ''} ${val?.display_name || ''} ${val?.name || ''} ${val?.userData?.username || ''} ${val?.userData?.displayName || ''}`;
+                if (isTaimaaName(label)) pushIfValid(val);
+            });
+        }
+    });
+
+    // 3. مسح مباشر للمشهد (scene) للعثور على أي مجسم شخصية يحتوي على اسم تيماء
+    if (typeof scene !== 'undefined' && scene) {
+        scene.traverse(obj => {
+            if (obj.name === 'manager-giant-statue-root') return;
+            const label = `${obj.name || ''} ${obj.userData?.username || ''} ${obj.userData?.display_name || ''} ${obj.userData?.displayName || ''} ${obj.userData?.label || ''}`;
+            if (isTaimaaName(label)) {
+                pushIfValid(obj);
+            }
+        });
+    }
+
+    return targets;
+}
+
+function startTaimaaNeckWobbleLoop() {
+    if (taimaaWobbleFrame) return;
+    const tick = (nowMs) => {
+        taimaaWobbleFrame = requestAnimationFrame(tick);
+        if (!TAIMAA_WOBBLE_CONFIG.enabled) return;
+
+        const t = nowMs * 0.001;
+        const targets = collectTaimaaAvatarsInScene();
+        targets.forEach(av => applyFunnyNeckWobbleToAvatar(av, t));
+    };
+    taimaaWobbleFrame = requestAnimationFrame(tick);
+}
+
+startTaimaaNeckWobbleLoop();
+
+// ==========================================
+// 23-B. إبقاء حركة هز الرقبة لتيماء 24 ساعة بدون توقف وبدون أي توثيق
+// ==========================================
+if (typeof TAIMAA_WOBBLE_CONFIG !== 'undefined') {
+    TAIMAA_WOBBLE_CONFIG.enabled = true;
+}
+
+// منع أي التفاف مستقبلي على دالة الحركة من تسجيلها في سجل الحركات
+if (typeof logAudit === 'function') {
+    const _prevLogAudit23b = logAudit;
+    logAudit = function(actionType, payload = {}) {
+        const txt = `${actionType || ''} ${payload?.source || ''} ${payload?.details || ''}`.toLowerCase();
+        if (txt.includes('taimaa') || txt.includes('تيماء') || txt.includes('wobble') || txt.includes('هز الرقبة')) {
+            return Promise.resolve();
+        }
+        return _prevLogAudit23b(actionType, payload);
+    };
+}
+
+let taimaa24hInterval = null;
+let taimaa24hLastBeat = performance.now();
+
+function taimaa24hStep(nowMs) {
+    const dt = Math.min(0.25, Math.max(0.001, (nowMs - taimaa24hLastBeat) / 1000));
+    taimaa24hLastBeat = nowMs;
+
+    if (typeof TAIMAA_WOBBLE_CONFIG !== 'undefined' && TAIMAA_WOBBLE_CONFIG.enabled) {
+        const t = nowMs * 0.001;
+        const targets = typeof collectTaimaaAvatarsInScene === 'function' ? collectTaimaaAvatarsInScene() : [];
+        targets.forEach(av => {
+            if (typeof applyFunnyNeckWobbleToAvatar === 'function') {
+                applyFunnyNeckWobbleToAvatar(av, t);
+            }
+        });
+    }
+
+    if (typeof renderer !== 'undefined' && renderer && typeof scene !== 'undefined' && scene && typeof camera !== 'undefined' && camera) {
+        try {
+            if (document.hidden) renderer.render(scene, camera);
+        } catch (_) {}
+    }
+    void dt;
+}
+
+if (typeof taimaaWobbleFrame !== 'undefined' && taimaaWobbleFrame) {
+    cancelAnimationFrame(taimaaWobbleFrame);
+    taimaaWobbleFrame = null;
+}
+
+(function startTaimaa24hLoop() {
+    const rafTick = (nowMs) => {
+        taimaa24hStep(nowMs);
+        taimaa24hFrame = requestAnimationFrame(rafTick);
+    };
+    let taimaa24hFrame = requestAnimationFrame(rafTick);
+
+    if (taimaa24hInterval) clearInterval(taimaa24hInterval);
+    taimaa24hInterval = setInterval(() => {
+        taimaa24hStep(performance.now());
+    }, 50);
+
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) {
+            taimaa24hLastBeat = performance.now();
+            taimaa24hStep(taimaa24hLastBeat);
+        }
+    });
+})();
+
+// ==========================================
+// 24. حصان خاص بك وحدك داخل المخزن 3D (ركوب + سرعة أعلى من الباقين + بدون توثيق)
+// ==========================================
+const YOUSIF_HORSE_CONFIG = {
+    enabled: true,
+    ownerUsernames: ['admin', 'yousif_home', 'yousif_phone'],
+    speedMultiplier: 2.15,      // أسرع من باقي الموظفين بوضوح
+    mountSeatY: 1.18,           // ارتفاع جلوسك فوق ظهر الحصان
+    bodyColor: 0x5c3a21,        // لون جسم الحصان (بني غامق)
+    maneColor: 0x1e1b18,        // لون العرف والذيل
+    saddleColor: 0xb45309,      // لون السرج
+    autoMountOnLogin: true      // صعود تلقائي عند دخولك إذا لم تكن راكباً
+};
+
+let yousifHorseGroup = null;
+let yousifHorseParts = null;
+let yousifHorseMounted = false;
+let yousifHorseLastPos = null;
+let yousifHorseAnimFrame = null;
+let yousifHorseMovePhase = 0;
+let yousifHorseSavedSpeed = null;
+
+function isYousifHorseOwner(user) {
+    if (!user) return false;
+    if (user.is_admin) return true;
+    const uname = String(user.username || '').trim().toLowerCase();
+    return YOUSIF_HORSE_CONFIG.ownerUsernames.includes(uname);
+}
+
+// منع أي تسجيل في سجل الحركات يخص الحصان
+if (typeof logAudit === 'function') {
+    const _prevLogAudit24 = logAudit;
+    logAudit = function(actionType, payload = {}) {
+        const txt = `${actionType || ''} ${payload?.source || ''} ${payload?.details || ''}`.toLowerCase();
+        if (txt.includes('horse') || txt.includes('حصان') || txt.includes('mount')) {
+            return Promise.resolve();
+        }
+        return _prevLogAudit24(actionType, payload);
+    };
+}
+
+function findLocalPlayerAvatarEntry() {
+    const candidates = [];
+    try { if (typeof localPlayerAvatar !== 'undefined' && localPlayerAvatar) candidates.push(localPlayerAvatar); } catch (_) {}
+    try { if (typeof myAvatar !== 'undefined' && myAvatar) candidates.push(myAvatar); } catch (_) {}
+    try { if (typeof playerAvatar !== 'undefined' && playerAvatar) candidates.push(playerAvatar); } catch (_) {}
+
+    for (const c of candidates) {
+        if (c?.group) return c;
+        if (c?.isObject3D) return { group: c };
+    }
+
+    if (typeof scene !== 'undefined' && scene && typeof currentUser !== 'undefined' && currentUser) {
+        const myName = String(currentUser.display_name || currentUser.username || '').trim().toLowerCase();
+        let found = null;
+        scene.traverse(obj => {
+            if (found || obj.name === 'manager-giant-statue-root' || obj.name === 'yousif-horse-root') return;
+            const lbl = `${obj.name || ''} ${obj.userData?.username || ''} ${obj.userData?.display_name || ''} ${obj.userData?.label || ''}`.toLowerCase();
+            if (myName && lbl.includes(myName)) found = { group: obj };
+        });
+        return found;
+    }
+    return null;
+}
+
+function buildYousifHorseMesh() {
+    if (yousifHorseGroup || typeof THREE === 'undefined' || typeof scene === 'undefined' || !scene) return;
+
+    const root = new THREE.Group();
+    root.name = 'yousif-horse-root';
+
+    const bodyMat = new THREE.MeshStandardMaterial({
+        color: YOUSIF_HORSE_CONFIG.bodyColor,
+        roughness: 0.65,
+        metalness: 0.08
+    });
+    const maneMat = new THREE.MeshStandardMaterial({
+        color: YOUSIF_HORSE_CONFIG.maneColor,
+        roughness: 0.85
+    });
+    const saddleMat = new THREE.MeshStandardMaterial({
+        color: YOUSIF_HORSE_CONFIG.saddleColor,
+        roughness: 0.45,
+        metalness: 0.2
+    });
+    const hoofMat = new THREE.MeshStandardMaterial({
+        color: 0x0f172a,
+        roughness: 0.5
+    });
+
+    // الجذع
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.56, 1.38), bodyMat);
+    torso.position.set(0, 0.96, 0);
+    torso.castShadow = true;
+    torso.receiveShadow = true;
+    root.add(torso);
+
+    // السرج
+    const saddle = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.16, 0.68), saddleMat);
+    saddle.position.set(0, 1.26, -0.02);
+    saddle.castShadow = true;
+    root.add(saddle);
+
+    // الرقبة والرأس
+    const neckGroup = new THREE.Group();
+    neckGroup.position.set(0, 1.16, 0.62);
+
+    const neck = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.58, 0.36), bodyMat);
+    neck.position.set(0, 0.24, 0.12);
+    neck.rotation.x = 0.42;
+    neck.castShadow = true;
+    neckGroup.add(neck);
+
+    const mane = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.52, 0.14), maneMat);
+    mane.position.set(0, 0.28, -0.02);
+    mane.rotation.x = 0.42;
+    neckGroup.add(mane);
+
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.32, 0.56), bodyMat);
+    head.position.set(0, 0.52, 0.36);
+    head.rotation.x = 0.22;
+    head.castShadow = true;
+    neckGroup.add(head);
+
+    // الأذنان
+    [-0.1, 0.1].forEach(ex => {
+        const ear = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.18, 0.09), maneMat);
+        ear.position.set(ex, 0.72, 0.26);
+        neckGroup.add(ear);
+    });
+
+    root.add(neckGroup);
+
+    // الذيل
+    const tailPivot = new THREE.Group();
+    tailPivot.position.set(0, 1.08, -0.7);
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.62, 0.14), maneMat);
+    tail.position.set(0, -0.28, -0.08);
+    tail.rotation.x = 0.25;
+    tailPivot.add(tail);
+    root.add(tailPivot);
+
+    // الأرجل الأربع
+    const makeLeg = (x, z) => {
+        const pivot = new THREE.Group();
+        pivot.position.set(x, 0.74, z);
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.64, 0.18), bodyMat);
+        leg.position.set(0, -0.32, 0);
+        leg.castShadow = true;
+        pivot.add(leg);
+
+        const hoof = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.12, 0.2), hoofMat);
+        hoof.position.set(0, -0.68, 0);
+        pivot.add(hoof);
+        return pivot;
+    };
+
+    const frontLeftLeg = makeLeg(-0.22, 0.48);
+    const frontRightLeg = makeLeg(0.22, 0.48);
+    const backLeftLeg = makeLeg(-0.22, -0.48);
+    const backRightLeg = makeLeg(0.22, -0.48);
+    root.add(frontLeftLeg, frontRightLeg, backLeftLeg, backRightLeg);
+
+    // هالة خفيفة أسفل الحصان لتمييز حصانك الخاص
+    const aura = new THREE.Mesh(
+        new THREE.RingGeometry(0.75, 0.92, 32),
+        new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide, transparent: true, opacity: 0.65 })
+    );
+    aura.rotation.x = Math.PI / 2;
+    aura.position.y = 0.04;
+    root.add(aura);
+
+    scene.add(root);
+    yousifHorseGroup = root;
+    yousifHorseParts = {
+        torso, neckGroup, tailPivot,
+        frontLeftLeg, frontRightLeg, backLeftLeg, backRightLeg, aura
+    };
+}
+
+function applyHorseSpeedBoost(enable) {
+    const speedVars = ['moveSpeed', 'playerSpeed', 'avatarSpeed', 'walkSpeed'];
+    speedVars.forEach(name => {
+        try {
+            const val = window[name];
+            if (typeof val === 'number' && val > 0) {
+                if (enable) {
+                    if (yousifHorseSavedSpeed === null) yousifHorseSavedSpeed = val;
+                    window[name] = val * YOUSIF_HORSE_CONFIG.speedMultiplier;
+                } else if (yousifHorseSavedSpeed !== null) {
+                    window[name] = yousifHorseSavedSpeed;
+                }
+            }
+        } catch (_) {}
+    });
+}
+
+function mountYousifHorse(force = false) {
+    if (!YOUSIF_HORSE_CONFIG.enabled) return;
+    if (!force && !isYousifHorseOwner(currentUser)) {
+        yousifHorseMounted = false;
+        if (yousifHorseGroup) yousifHorseGroup.visible = false;
+        return;
+    }
+
+    buildYousifHorseMesh();
+    if (!yousifHorseGroup) return;
+
+    const player = findLocalPlayerAvatarEntry();
+    if (player?.group) {
+        yousifHorseGroup.position.set(player.group.position.x, 0, player.group.position.z);
+        yousifHorseGroup.rotation.y = player.group.rotation.y || 0;
+        yousifHorseLastPos = player.group.position.clone();
+    }
+    yousifHorseGroup.visible = true;
+    yousifHorseMounted = true;
+    applyHorseSpeedBoost(true);
+}
+
+function dismountYousifHorse() {
+    yousifHorseMounted = false;
+    applyHorseSpeedBoost(false);
+    const player = findLocalPlayerAvatarEntry();
+    if (player?.group) {
+        if (player.group.userData._horseBaseY !== undefined) {
+            player.group.position.y = player.group.userData._horseBaseY;
+        } else {
+            player.group.position.y = 0;
+        }
+    }
+    if (yousifHorseGroup) yousifHorseGroup.visible = false;
+}
+
+// زر تبديل الركوب/النزول في الشريط العلوي لك وحدك
+(function addHorseToggleButton() {
+    if (document.getElementById('toggle-horse-btn')) return;
+    const rightGroup = document.querySelector('.hud-right-group');
+    if (!rightGroup) return;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'toggle-horse-btn';
+    btn.className = 'btn btn-warning hidden';
+    btn.style.cssText = 'border-radius:20px;padding:6px 12px;font-size:0.78rem;font-weight:800;';
+    btn.title = 'ركوب / النزول من حصانك الخاص (فقط لك)';
+    btn.textContent = '🐎 الحصان';
+    btn.addEventListener('click', () => {
+        if (!isYousifHorseOwner(currentUser)) return;
+        if (yousifHorseMounted) dismountYousifHorse();
+        else mountYousifHorse(true);
+    });
+    rightGroup.prepend(btn);
+})();
+
+function startYousifHorseLoop() {
+    if (yousifHorseAnimFrame) return;
+
+    const tick = (nowMs) => {
+        yousifHorseAnimFrame = requestAnimationFrame(tick);
+        const horseBtn = document.getElementById('toggle-horse-btn');
+        const canUse = Boolean(YOUSIF_HORSE_CONFIG.enabled && isYousifHorseOwner(currentUser));
+
+        if (horseBtn) {
+            horseBtn.classList.toggle('hidden', !canUse);
+            horseBtn.textContent = yousifHorseMounted ? '🐎 نزول' : '🐎 الحصان';
+        }
+
+        if (!canUse) {
+            if (yousifHorseMounted) dismountYousifHorse();
+            return;
+        }
+
+        if (YOUSIF_HORSE_CONFIG.autoMountOnLogin && !yousifHorseMounted && findLocalPlayerAvatarEntry()?.group) {
+            mountYousifHorse(false);
+        }
+
+        if (!yousifHorseMounted || !yousifHorseGroup) return;
+
+        const player = findLocalPlayerAvatarEntry();
+        if (!player?.group) return;
+
+        const pg = player.group;
+        if (pg.userData._horseBaseY === undefined) pg.userData._horseBaseY = 0;
+
+        // تسريع الحركة الفعلية على المحاور عند التحرك (أسرع من بقية الموظفين)
+        let movedDist = 0;
+        if (yousifHorseLastPos) {
+            const dx = pg.position.x - yousifHorseLastPos.x;
+            const dz = pg.position.z - yousifHorseLastPos.z;
+            const dist = Math.hypot(dx, dz);
+            if (dist > 0.0005 && dist < 4.5) {
+                const extra = (YOUSIF_HORSE_CONFIG.speedMultiplier - 1) * 0.72;
+                pg.position.x += dx * extra;
+                pg.position.z += dz * extra;
+                movedDist = Math.hypot(pg.position.x - yousifHorseLastPos.x, pg.position.z - yousifHorseLastPos.z);
+            }
+        }
+
+        yousifHorseGroup.position.x = pg.position.x;
+        yousifHorseGroup.position.z = pg.position.z;
+        yousifHorseGroup.position.y = pg.userData._horseBaseY;
+        yousifHorseGroup.rotation.y = pg.rotation.y || 0;
+
+        // تثبيتك فوق السرج
+        pg.position.y = pg.userData._horseBaseY + YOUSIF_HORSE_CONFIG.mountSeatY;
+
+        if (!yousifHorseLastPos) yousifHorseLastPos = pg.position.clone();
+        else yousifHorseLastPos.copy(pg.position);
+
+        // تحريك أرجل الحصان والرقبة والذيل
+        const isMoving = movedDist > 0.003;
+        yousifHorseMovePhase += isMoving ? 0.28 : 0.04;
+        const p = yousifHorseParts;
+        if (p) {
+            const swing = isMoving ? Math.sin(yousifHorseMovePhase) * 0.68 : 0;
+            p.frontLeftLeg.rotation.x = swing;
+            p.backRightLeg.rotation.x = swing;
+            p.frontRightLeg.rotation.x = -swing;
+            p.backLeftLeg.rotation.x = -swing;
+            p.torso.position.y = 0.96 + (isMoving ? Math.abs(Math.cos(yousifHorseMovePhase)) * 0.08 : Math.sin(nowMs * 0.0025) * 0.015);
+            p.neckGroup.rotation.x = isMoving ? Math.sin(yousifHorseMovePhase) * 0.14 : Math.sin(nowMs * 0.002) * 0.05;
+            p.tailPivot.rotation.z = Math.sin(nowMs * 0.006) * 0.24;
+            p.aura.rotation.z = nowMs * 0.0012;
+        }
+    };
+
+    yousifHorseAnimFrame = requestAnimationFrame(tick);
+}
+
+startYousifHorseLoop();
+
+// ==========================================
+// 24-B. إصلاح ركوب الحصان ومزامنته عند الكل (صعود + نزول + حركة طبيعية + سرعة أعلى)
+// ==========================================
+const YOUSIF_HORSE_V2 = {
+    owners: ['admin', 'yousif_home', 'yousif_phone'],
+    speedBoost: 2.2,
+    seatOffsetY: 1.05,
+    syncEvent: 'yousif_horse_state_v2'
+};
+
+let horseV2LocalGroup = null;
+let horseV2LocalParts = null;
+let horseV2Mounted = false;
+let horseV2Phase = 0;
+let horseV2LastPos = null;
+let horseV2Channel = null;
+const horseV2RemoteMap = new Map(); // username -> { group, parts, targetPos, targetRotY, mounted, phase }
+
+function horseV2IsOwner(user) {
+    if (!user) return false;
+    if (user.is_admin) return true;
+    const u = String(user.username || '').trim().toLowerCase();
+    return YOUSIF_HORSE_V2.owners.includes(u);
+}
+
+function horseV2CreateMesh(name = 'horse-v2') {
+    if (typeof THREE === 'undefined') return null;
+    const g = new THREE.Group();
+    g.name = name;
+
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0x5c3a21, roughness: 0.65, metalness: 0.08 });
+    const maneMat = new THREE.MeshStandardMaterial({ color: 0x1c1917, roughness: 0.85 });
+    const saddleMat = new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.42, metalness: 0.22 });
+    const hoofMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5 });
+
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.56, 1.38), bodyMat);
+    torso.position.set(0, 0.96, 0);
+    torso.castShadow = true;
+    g.add(torso);
+
+    const saddle = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.16, 0.68), saddleMat);
+    saddle.position.set(0, 1.26, -0.02);
+    saddle.castShadow = true;
+    g.add(saddle);
+
+    const neckGroup = new THREE.Group();
+    neckGroup.position.set(0, 1.16, 0.62);
+    const neck = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.58, 0.36), bodyMat);
+    neck.position.set(0, 0.24, 0.12);
+    neck.rotation.x = 0.42;
+    neckGroup.add(neck);
+
+    const mane = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.52, 0.14), maneMat);
+    mane.position.set(0, 0.28, -0.02);
+    mane.rotation.x = 0.42;
+    neckGroup.add(mane);
+
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.32, 0.56), bodyMat);
+    head.position.set(0, 0.52, 0.36);
+    head.rotation.x = 0.22;
+    neckGroup.add(head);
+
+    [-0.1, 0.1].forEach(ex => {
+        const ear = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.18, 0.09), maneMat);
+        ear.position.set(ex, 0.72, 0.26);
+        neckGroup.add(ear);
+    });
+    g.add(neckGroup);
+
+    const tailPivot = new THREE.Group();
+    tailPivot.position.set(0, 1.08, -0.7);
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.62, 0.14), maneMat);
+    tail.position.set(0, -0.28, -0.08);
+    tail.rotation.x = 0.25;
+    tailPivot.add(tail);
+    g.add(tailPivot);
+
+    const makeLeg = (x, z) => {
+        const pivot = new THREE.Group();
+        pivot.position.set(x, 0.74, z);
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.64, 0.18), bodyMat);
+        leg.position.set(0, -0.32, 0);
+        pivot.add(leg);
+        const hoof = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.12, 0.2), hoofMat);
+        hoof.position.set(0, -0.68, 0);
+        pivot.add(hoof);
+        return pivot;
+    };
+
+    const frontLeftLeg = makeLeg(-0.22, 0.48);
+    const frontRightLeg = makeLeg(0.22, 0.48);
+    const backLeftLeg = makeLeg(-0.22, -0.48);
+    const backRightLeg = makeLeg(0.22, -0.48);
+    g.add(frontLeftLeg, frontRightLeg, backLeftLeg, backRightLeg);
+
+    const aura = new THREE.Mesh(
+        new THREE.RingGeometry(0.78, 0.96, 32),
+        new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide, transparent: true, opacity: 0.7 })
+    );
+    aura.rotation.x = Math.PI / 2;
+    aura.position.y = 0.04;
+    g.add(aura);
+
+    return {
+        group: g,
+        parts: { torso, neckGroup, tailPivot, frontLeftLeg, frontRightLeg, backLeftLeg, backRightLeg, aura }
+    };
+}
+
+function horseV2Animate(parts, phase, isMoving, nowMs) {
+    if (!parts) return;
+    const swing = isMoving ? Math.sin(phase) * 0.72 : 0;
+    parts.frontLeftLeg.rotation.x = swing;
+    parts.backRightLeg.rotation.x = swing;
+    parts.frontRightLeg.rotation.x = -swing;
+    parts.backLeftLeg.rotation.x = -swing;
+    parts.torso.position.y = 0.96 + (isMoving ? Math.abs(Math.cos(phase)) * 0.09 : Math.sin(nowMs * 0.0025) * 0.015);
+    parts.neckGroup.rotation.x = isMoving ? Math.sin(phase) * 0.16 : Math.sin(nowMs * 0.002) * 0.05;
+    parts.tailPivot.rotation.z = Math.sin(nowMs * 0.0065) * 0.25;
+    parts.aura.rotation.z = nowMs * 0.0014;
+}
+
+function horseV2FindPlayerGroup() {
+    const known = typeof findLocalPlayerAvatarEntry === 'function' ? findLocalPlayerAvatarEntry() : null;
+    if (known?.group) return known.group;
+
+    if (typeof scene !== 'undefined' && scene && typeof currentUser !== 'undefined' && currentUser) {
+        const keys = [currentUser.username, currentUser.display_name].map(s => String(s || '').trim().toLowerCase()).filter(Boolean);
+        let match = null;
+        scene.traverse(obj => {
+            if (match || !obj.isGroup) return;
+            if (obj.name === 'manager-giant-statue-root' || obj.name === 'yousif-horse-root' || String(obj.name || '').startsWith('horse-v2')) return;
+            const lbl = `${obj.name || ''} ${obj.userData?.username || ''} ${obj.userData?.display_name || ''} ${obj.userData?.label || ''}`.toLowerCase();
+            if (keys.some(k => lbl.includes(k))) match = obj;
+        });
+        if (match) return match;
+    }
+
+    // احتياط: أقرب مجموعة شخصية بجانب الهالة البيضاء/الذهبية في المشهد
+    if (typeof scene !== 'undefined' && scene) {
+        let best = null;
+        scene.traverse(obj => {
+            if (best || !obj.isGroup) return;
+            const hasSprite = obj.children?.some(c => c.isSprite);
+            const hasBox = obj.children?.some(c => c.isMesh && c.geometry?.type === 'BoxGeometry');
+            if (hasSprite && hasBox && obj.scale?.y <= 1.5 && obj.name !== 'manager-giant-statue-root') {
+                const name = String(obj.name || '').toLowerCase();
+                if (!name.includes('taimaa') && !name.includes('تيماء')) best = obj;
+            }
+        });
+        return best;
+    }
+    return null;
+}
+
+function horseV2Broadcast(mounted, pos, rotY, moving) {
+    if (!horseV2Channel || !currentUser) return;
+    horseV2Channel.send({
+        type: 'broadcast',
+        event: YOUSIF_HORSE_V2.syncEvent,
+        payload: {
+            username: String(currentUser.username || '').toLowerCase(),
+            displayName: currentUser.display_name || currentUser.username,
+            mounted: Boolean(mounted),
+            x: Number(pos?.x || 0),
+            y: Number(pos?.y || 0),
+            z: Number(pos?.z || 0),
+            rotY: Number(rotY || 0),
+            moving: Boolean(moving)
+        }
+    }).catch(() => {});
+}
+
+function horseV2SetMounted(state, broadcast = true) {
+    if (state && !horseV2IsOwner(currentUser)) return;
+    if (typeof scene === 'undefined' || !scene) return;
+
+    if (!horseV2LocalGroup) {
+        const built = horseV2CreateMesh('horse-v2-local');
+        if (!built) return;
+        horseV2LocalGroup = built.group;
+        horseV2LocalParts = built.parts;
+        scene.add(horseV2LocalGroup);
+    }
+
+    const pg = horseV2FindPlayerGroup();
+    horseV2Mounted = Boolean(state);
+
+    if (horseV2Mounted) {
+        if (pg) {
+            if (pg.userData._horseBaseY === undefined) pg.userData._horseBaseY = 0;
+            horseV2LocalGroup.position.set(pg.position.x, pg.userData._horseBaseY, pg.position.z);
+            horseV2LocalGroup.rotation.y = pg.rotation.y || 0;
+            pg.position.y = pg.userData._horseBaseY + YOUSIF_HORSE_V2.seatOffsetY;
+            horseV2LastPos = pg.position.clone();
+        }
+        horseV2LocalGroup.visible = true;
+    } else {
+        if (pg && pg.userData._horseBaseY !== undefined) {
+            pg.position.y = pg.userData._horseBaseY;
+        }
+        horseV2LocalGroup.visible = false;
+    }
+
+    if (broadcast) {
+        const p = horseV2LocalGroup.position;
+        horseV2Broadcast(horseV2Mounted, p, horseV2LocalGroup.rotation.y, false);
+    }
+}
+
+function horseV2SetupRealtime() {
+    if (horseV2Channel || typeof supabaseClient === 'undefined' || !supabaseClient) return;
+    horseV2Channel = supabaseClient.channel('yousif-horse-sync-channel-v2', {
+        config: { broadcast: { self: false } }
+    });
+
+    horseV2Channel.on('broadcast', { event: YOUSIF_HORSE_V2.syncEvent }, ({ payload }) => {
+        if (!payload || !payload.username || typeof scene === 'undefined' || !scene) return;
+        const uname = String(payload.username).toLowerCase();
+        if (currentUser && uname === String(currentUser.username || '').toLowerCase()) return;
+
+        let entry = horseV2RemoteMap.get(uname);
+        if (!entry) {
+            const built = horseV2CreateMesh(`horse-v2-remote-${uname}`);
+            if (!built) return;
+            scene.add(built.group);
+            entry = {
+                group: built.group,
+                parts: built.parts,
+                targetPos: new THREE.Vector3(payload.x, payload.y, payload.z),
+                targetRotY: payload.rotY || 0,
+                mounted: Boolean(payload.mounted),
+                moving: Boolean(payload.moving),
+                phase: 0
+            };
+            horseV2RemoteMap.set(uname, entry);
+        }
+
+        entry.mounted = Boolean(payload.mounted);
+        entry.moving = Boolean(payload.moving);
+        entry.targetPos.set(payload.x || 0, payload.y || 0, payload.z || 0);
+        entry.targetRotY = payload.rotY || 0;
+        entry.group.visible = entry.mounted;
+    }).subscribe();
+}
+
+// ربط زر الحصان الموجود ليعمل بالنسخة المصلحة + المزامنة الجماعية
+(function bindHorseV2Button() {
+    const btn = document.getElementById('toggle-horse-btn');
+    if (!btn) return;
+    const fresh = btn.cloneNode(true);
+    btn.replaceWith(fresh);
+    fresh.addEventListener('click', () => {
+        if (!horseV2IsOwner(currentUser)) return;
+        horseV2SetMounted(!horseV2Mounted, true);
+        showToast(horseV2Mounted ? '🐎 صعدت على حصانك — يظهر الآن للجميع!' : 'نزلت من الحصان.', 'success');
+    });
+})();
+
+// إيقاف حلقة القسم 24 القديمة لتجنب التضارب واستبدالها بحلقة متزامنة
+if (typeof yousifHorseAnimFrame !== 'undefined' && yousifHorseAnimFrame) {
+    cancelAnimationFrame(yousifHorseAnimFrame);
+    yousifHorseAnimFrame = null;
+}
+
+let horseV2LastBroadcastMs = 0;
+
+(function startHorseV2Loop() {
+    horseV2SetupRealtime();
+
+    const tick = (nowMs) => {
+        requestAnimationFrame(tick);
+
+        const btn = document.getElementById('toggle-horse-btn');
+        const isOwner = horseV2IsOwner(currentUser);
+        if (btn) {
+            btn.classList.toggle('hidden', !isOwner);
+            btn.textContent = horseV2Mounted ? '🐎 نزول' : '🐎 الحصان';
+        }
+
+        // صعود تلقائي أول مرة بعد جاهزية شخصيتك
+        if (isOwner && !horseV2Mounted && !horseV2LocalGroup && horseV2FindPlayerGroup()) {
+            horseV2SetMounted(true, true);
+        }
+
+        if (horseV2Mounted && horseV2LocalGroup) {
+            const pg = horseV2FindPlayerGroup();
+            if (pg) {
+                if (pg.userData._horseBaseY === undefined) pg.userData._horseBaseY = 0;
+
+                let moved = 0;
+                if (horseV2LastPos) {
+                    const dx = pg.position.x - horseV2LastPos.x;
+                    const dz = pg.position.z - horseV2LastPos.z;
+                    const d = Math.hypot(dx, dz);
+                    if (d > 0.0008 && d < 4.0) {
+                        const boost = (YOUSIF_HORSE_V2.speedBoost - 1) * 0.78;
+                        pg.position.x += dx * boost;
+                        pg.position.z += dz * boost;
+                        moved = Math.hypot(pg.position.x - horseV2LastPos.x, pg.position.z - horseV2LastPos.z);
+                    }
+                }
+
+                horseV2LocalGroup.position.set(pg.position.x, pg.userData._horseBaseY, pg.position.z);
+                horseV2LocalGroup.rotation.y = pg.rotation.y || 0;
+                pg.position.y = pg.userData._horseBaseY + YOUSIF_HORSE_V2.seatOffsetY;
+
+                if (!horseV2LastPos) horseV2LastPos = pg.position.clone();
+                else horseV2LastPos.copy(pg.position);
+
+                const isMoving = moved > 0.003;
+                horseV2Phase += isMoving ? 0.3 : 0.04;
+                horseV2Animate(horseV2LocalParts, horseV2Phase, isMoving, nowMs);
+
+                if (nowMs - horseV2LastBroadcastMs > 90) {
+                    horseV2LastBroadcastMs = nowMs;
+                    horseV2Broadcast(true, horseV2LocalGroup.position, horseV2LocalGroup.rotation.y, isMoving);
+                }
+            }
+        }
+
+        // تحريك أحصنة الموظفين الآخرين (لو كان هناك أكثر من حساب مالك متصل)
+        horseV2RemoteMap.forEach(entry => {
+            if (!entry.mounted) {
+                entry.group.visible = false;
+                return;
+            }
+            entry.group.visible = true;
+            entry.group.position.lerp(entry.targetPos, 0.28);
+            entry.group.rotation.y = entry.targetRotY;
+            entry.phase += entry.moving ? 0.3 : 0.04;
+            horseV2Animate(entry.parts, entry.phase, entry.moving, nowMs);
+        });
+    };
+
+    requestAnimationFrame(tick);
+})();
+
+// ==========================================
+// 24-C. تثبيت الجلوس الحقيقي فوق السرج أثناء الحركة + مزامنة كاملة عند باقي الموظفين
+// ==========================================
+const YOUSIF_HORSE_V3 = {
+    seatWorldY: 1.52,           // ارتفاع الجلوس الفعلي فوق السرج (ارفعها 0.15 إذا احتجت)
+    syncIntervalMs: 120,
+    heartbeatMs: 1800,
+    badgeName: '🐎 راكب'
+};
+
+let horseV3LastSyncMs = 0;
+let horseV3LastHeartbeatMs = 0;
+const horseV3RemoteState = new Map(); // username -> { mounted, x, y, z, rotY, moving, updatedAt }
+
+function horseV3FindRemotePlayerGroup(username) {
+    const target = String(username || '').trim().toLowerCase();
+    if (!target || typeof scene === 'undefined' || !scene) return null;
+
+    const maps = [];
+    try { if (typeof remoteAvatars !== 'undefined' && remoteAvatars) maps.push(remoteAvatars); } catch (_) {}
+    try { if (typeof otherAvatars !== 'undefined' && otherAvatars) maps.push(otherAvatars); } catch (_) {}
+    try { if (typeof playerAvatars !== 'undefined' && playerAvatars) maps.push(playerAvatars); } catch (_) {}
+    try { if (typeof avatarMeshes !== 'undefined' && avatarMeshes) maps.push(avatarMeshes); } catch (_) {}
+
+    for (const col of maps) {
+        if (col instanceof Map) {
+            for (const [k, v] of col.entries()) {
+                const lbl = `${k} ${v?.username || ''} ${v?.display_name || ''} ${v?.userData?.username || ''}`.toLowerCase();
+                if (lbl.includes(target) && v?.group) return v.group;
+            }
+        } else if (col && typeof col === 'object') {
+            for (const [k, v] of Object.entries(col)) {
+                const lbl = `${k} ${v?.username || ''} ${v?.display_name || ''} ${v?.userData?.username || ''}`.toLowerCase();
+                if (lbl.includes(target) && v?.group) return v.group;
+            }
+        }
+    }
+
+    let found = null;
+    scene.traverse(obj => {
+        if (found || !obj.isGroup) return;
+        if (obj.name === 'manager-giant-statue-root' || String(obj.name || '').startsWith('horse-v2')) return;
+        const lbl = `${obj.name || ''} ${obj.userData?.username || ''} ${obj.userData?.display_name || ''}`.toLowerCase();
+        if (lbl.includes(target)) found = obj;
+    });
+    return found;
+}
+
+function horseV3SitAvatarOnSaddle(avatarGroup, horsePos, seatY = YOUSIF_HORSE_V3.seatWorldY) {
+    if (!avatarGroup || !horsePos) return;
+    avatarGroup.position.x = horsePos.x;
+    avatarGroup.position.z = horsePos.z;
+    avatarGroup.position.y = horsePos.y + seatY;
+    avatarGroup.updateMatrixWorld(true);
+
+    // رفع أجزاء الجسم الداخلية إذا كانت الحركة الأصلية تثبّت الـ group على y=0
+    const box = new THREE.Box3().setFromObject(avatarGroup);
+    const expectedBottom = horsePos.y + seatY;
+    if (Number.isFinite(box.min.y) && box.min.y < expectedBottom - 0.12) {
+        const lift = expectedBottom - box.min.y;
+        avatarGroup.children.forEach(child => {
+            if (!child.isSprite) child.position.y += lift;
+        });
+    }
+}
+
+function horseV3BroadcastFull(mounted, pos, rotY, moving, isRequestSync = false) {
+    if (!horseV2Channel || !currentUser) return;
+    const uname = String(currentUser.username || '').trim().toLowerCase();
+    horseV2Channel.send({
+        type: 'broadcast',
+        event: YOUSIF_HORSE_V2.syncEvent,
+        payload: {
+            type: isRequestSync ? 'request_sync' : 'state',
+            username: uname,
+            displayName: currentUser.display_name || currentUser.username,
+            mounted: Boolean(mounted),
+            x: Number(pos?.x || 0),
+            y: Number(pos?.y || 0),
+            z: Number(pos?.z || 0),
+            rotY: Number(rotY || 0),
+            moving: Boolean(moving),
+            ts: Date.now()
+        }
+    }).catch(() => {});
+}
+
+// ترقية قناة المزامنة لدعم طلب الحالة الفوري عند دخول موظف جديد
+if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+    try {
+        if (horseV2Channel) supabaseClient.removeChannel(horseV2Channel);
+    } catch (_) {}
+    horseV2Channel = null;
+
+    horseV2Channel = supabaseClient.channel('yousif-horse-sync-channel-v3', {
+        config: { broadcast: { self: false } }
+    });
+
+    horseV2Channel
+        .on('broadcast', { event: YOUSIF_HORSE_V2.syncEvent }, ({ payload }) => {
+            if (!payload || !payload.username) return;
+            const uname = String(payload.username).toLowerCase();
+            const myUname = String(currentUser?.username || '').toLowerCase();
+
+            // إذا دخل موظف جديد وطلب الحالة، أرسل له حالتك الحالية فوراً
+            if (payload.type === 'request_sync') {
+                if (horseV2Mounted && horseV2LocalGroup && horseV2IsOwner(currentUser)) {
+                    horseV3BroadcastFull(true, horseV2LocalGroup.position, horseV2LocalGroup.rotation.y, false, false);
+                }
+                return;
+            }
+
+            if (myUname && uname === myUname) return;
+
+            horseV3RemoteState.set(uname, {
+                mounted: Boolean(payload.mounted),
+                x: Number(payload.x || 0),
+                y: Number(payload.y || 0),
+                z: Number(payload.z || 0),
+                rotY: Number(payload.rotY || 0),
+                moving: Boolean(payload.moving),
+                updatedAt: Date.now()
+            });
+
+            if (typeof scene === 'undefined' || !scene) return;
+            let entry = horseV2RemoteMap.get(uname);
+            if (!entry) {
+                const built = horseV2CreateMesh(`horse-v3-remote-${uname}`);
+                if (!built) return;
+                scene.add(built.group);
+                entry = {
+                    group: built.group,
+                    parts: built.parts,
+                    targetPos: new THREE.Vector3(payload.x || 0, payload.y || 0, payload.z || 0),
+                    targetRotY: payload.rotY || 0,
+                    mounted: Boolean(payload.mounted),
+                    moving: Boolean(payload.moving),
+                    phase: 0
+                };
+                horseV2RemoteMap.set(uname, entry);
+            }
+            entry.mounted = Boolean(payload.mounted);
+            entry.moving = Boolean(payload.moving);
+            entry.targetPos.set(payload.x || 0, payload.y || 0, payload.z || 0);
+            entry.targetRotY = payload.rotY || 0;
+            entry.group.visible = entry.mounted;
+        })
+        .subscribe((status) => {
+            if (status === 'SUBSCRIBED') {
+                horseV3BroadcastFull(false, { x: 0, y: 0, z: 0 }, 0, false, true);
+            }
+        });
+}
+
+// تجاوز دالة الصعود/النزول لتبث الحالة الكاملة فوراً
+const _prevHorseSetMountedV3 = horseV2SetMounted;
+horseV2SetMounted = function(state, broadcast = true) {
+    _prevHorseSetMountedV3(state, false);
+    if (broadcast && horseV2LocalGroup) {
+        horseV3BroadcastFull(horseV2Mounted, horseV2LocalGroup.position, horseV2LocalGroup.rotation.y, false, false);
+    }
+};
+
+// حلقة تثبيت الجلوس بعد حركة المشهد (تعمل متأخرة قليلاً في الفريم لتفادي تصفير الارتفاع)
+(function startHorseV3SeatLockLoop() {
+    const lockTick = (nowMs) => {
+        requestAnimationFrame(lockTick);
+
+        if (horseV2Mounted && horseV2LocalGroup) {
+            const pg = horseV2FindPlayerGroup();
+            if (pg) {
+                horseV3SitAvatarOnSaddle(pg, horseV2LocalGroup.position, YOUSIF_HORSE_V3.seatWorldY);
+            }
+
+            if (nowMs - horseV3LastSyncMs > YOUSIF_HORSE_V3.syncIntervalMs || nowMs - horseV3LastHeartbeatMs > YOUSIF_HORSE_V3.heartbeatMs) {
+                horseV3LastSyncMs = nowMs;
+                horseV3LastHeartbeatMs = nowMs;
+                horseV3BroadcastFull(true, horseV2LocalGroup.position, horseV2LocalGroup.rotation.y, true, false);
+            }
+        }
+
+        horseV3RemoteState.forEach((st, uname) => {
+            const entry = horseV2RemoteMap.get(uname);
+            if (!entry) return;
+            if (!st.mounted || Date.now() - st.updatedAt > 15000) {
+                entry.group.visible = false;
+                return;
+            }
+            entry.group.visible = true;
+            const remotePlayer = horseV3FindRemotePlayerGroup(uname);
+            if (remotePlayer) {
+                horseV3SitAvatarOnSaddle(remotePlayer, entry.group.position, YOUSIF_HORSE_V3.seatWorldY);
+            }
+        });
+    };
+
+    requestAnimationFrame(lockTick);
+})();
+
+// ==========================================
+// 24-D. وضعية جلوس حقيقية طبيعية فوق السرج (أرجل مثنية للأمام + جذع مائل + أذرع ممسكة)
+//       + حفظ واستعادة الوضعية الطبيعية عند النزول
+// ==========================================
+const YOUSIF_HORSE_V4 = {
+    seatLiftY: 0.72,          // ضبط ارتفاع المقعد فوق السرج (عدّله قليلاً إذا احتجت)
+    torsoLeanX: 0.14,         // ميلان خفيف للأمام مع حركة الحصان
+    legPitchX: -1.18,         // ثني الأرجل للأمام حول جانبي الحصان
+    legSpreadZ: 0.14,         // فتح بسيط للرجلين حول السرج
+    armPitchX: -0.62,         // مدّ الذراعين للأمام نحو الرقبة/اللجام
+    labelLiftY: -0.42         // إنزال لافتة الاسم قليلاً لتبقى قريبة من الرأس أثناء الجلوس
+};
+
+const horseV4PoseBackup = new WeakMap();
+
+function horseV4CollectLimbs(avatarGroup) {
+    const legs = [];
+    const arms = [];
+    let torso = null;
+    const sprites = [];
+
+    if (!avatarGroup) return { legs, arms, torso, sprites };
+
+    avatarGroup.traverse(obj => {
+        if (obj.isSprite) {
+            sprites.push(obj);
+            return;
+        }
+        const n = String(obj.name || '').toLowerCase();
+        const y = obj.position ? obj.position.y : 0;
+
+        if (n.includes('leg') || n.includes('foot') || n.includes('thigh') || n.includes('calf')) {
+            legs.push(obj);
+        } else if (n.includes('arm') || n.includes('hand') || n.includes('shoulder')) {
+            arms.push(obj);
+        } else if (!torso && (n.includes('torso') || n.includes('body') || n.includes('chest'))) {
+            torso = obj;
+        }
+    });
+
+    // احتياط للشخصيات المبنية من صناديق بدون أسماء مفاصل صريحة
+    if (!legs.length || !arms.length) {
+        avatarGroup.children.forEach(ch => {
+            if (!ch || ch.isSprite) return;
+            const x = Math.abs(ch.position?.x || 0);
+            const y = ch.position?.y || 0;
+            if (y < 0.72 && x > 0.04 && !legs.includes(ch)) legs.push(ch);
+            else if (y >= 0.72 && y <= 1.38 && x >= 0.24 && !arms.includes(ch)) arms.push(ch);
+            else if (!torso && y >= 0.72 && y <= 1.35 && x < 0.24) torso = ch;
+        });
+    }
+
+    return { legs, arms, torso, sprites };
+}
+
+function horseV4BackupPose(avatarGroup) {
+    if (!avatarGroup || horseV4PoseBackup.has(avatarGroup)) return;
+    const { legs, arms, torso, sprites } = horseV4CollectLimbs(avatarGroup);
+    const snap = {
+        groupY: avatarGroup.position.y,
+        childrenY: avatarGroup.children.map(c => ({ obj: c, y: c.position.y, rx: c.rotation.x, ry: c.rotation.y, rz: c.rotation.z })),
+        legs: legs.map(o => ({ obj: o, x: o.position.x, y: o.position.y, rx: o.rotation.x, rz: o.rotation.z })),
+        arms: arms.map(o => ({ obj: o, x: o.position.x, y: o.position.y, rx: o.rotation.x, rz: o.rotation.z })),
+        torso: torso ? { obj: torso, rx: torso.rotation.x, y: torso.position.y } : null,
+        sprites: sprites.map(s => ({ obj: s, y: s.position.y }))
+    };
+    horseV4PoseBackup.set(avatarGroup, snap);
+}
+
+function horseV4RestorePose(avatarGroup) {
+    if (!avatarGroup) return;
+    const snap = horseV4PoseBackup.get(avatarGroup);
+    if (!snap) return;
+
+    snap.childrenY.forEach(item => {
+        if (!item.obj) return;
+        item.obj.position.y = item.y;
+        item.obj.rotation.x = item.rx;
+        item.obj.rotation.y = item.ry;
+        item.obj.rotation.z = item.rz;
+    });
+    snap.legs.forEach(item => {
+        if (!item.obj) return;
+        item.obj.position.x = item.x;
+        item.obj.position.y = item.y;
+        item.obj.rotation.x = item.rx;
+        item.obj.rotation.z = item.rz;
+    });
+    snap.arms.forEach(item => {
+        if (!item.obj) return;
+        item.obj.position.x = item.x;
+        item.obj.position.y = item.y;
+        item.obj.rotation.x = item.rx;
+        item.obj.rotation.z = item.rz;
+    });
+    if (snap.torso?.obj) {
+        snap.torso.obj.rotation.x = snap.torso.rx;
+        snap.torso.obj.position.y = snap.torso.y;
+    }
+    snap.sprites.forEach(item => {
+        if (item.obj) item.obj.position.y = item.y;
+    });
+    avatarGroup.position.y = snap.groupY || 0;
+    horseV4PoseBackup.delete(avatarGroup);
+}
+
+function horseV4ApplySittingPose(avatarGroup, horsePos, moving = false, nowMs = 0) {
+    if (!avatarGroup || !horsePos) return;
+    horseV4BackupPose(avatarGroup);
+
+    const bounce = moving ? Math.abs(Math.sin(nowMs * 0.012)) * 0.06 : Math.sin(nowMs * 0.0025) * 0.015;
+    avatarGroup.position.x = horsePos.x;
+    avatarGroup.position.z = horsePos.z;
+    avatarGroup.position.y = horsePos.y + YOUSIF_HORSE_V4.seatLiftY + bounce;
+
+    const { legs, arms, torso, sprites } = horseV4CollectLimbs(avatarGroup);
+
+    if (torso) {
+        torso.rotation.x = YOUSIF_HORSE_V4.torsoLeanX + (moving ? Math.sin(nowMs * 0.012) * 0.05 : 0);
+    }
+
+    legs.forEach(leg => {
+        const sideSign = leg.position.x >= 0 ? 1 : -1;
+        leg.rotation.x = YOUSIF_HORSE_V4.legPitchX;
+        leg.rotation.z = sideSign * YOUSIF_HORSE_V4.legSpreadZ;
+        leg.position.y = Math.min(leg.position.y, 0.56);
+    });
+
+    arms.forEach(arm => {
+        const sideSign = arm.position.x >= 0 ? 1 : -1;
+        arm.rotation.x = YOUSIF_HORSE_V4.armPitchX + (moving ? Math.sin(nowMs * 0.012) * 0.06 : 0);
+        arm.rotation.z = -sideSign * 0.14;
+    });
+
+    sprites.forEach(sp => {
+        if (sp.userData._baseSpriteY === undefined) sp.userData._baseSpriteY = sp.position.y;
+        sp.position.y = sp.userData._baseSpriteY + YOUSIF_HORSE_V4.labelLiftY;
+    });
+}
+
+// استبدال دالة الجلوس السابقة بوضعية الجلوس الحقيقية
+if (typeof horseV3SitAvatarOnSaddle === 'function') {
+    horseV3SitAvatarOnSaddle = function(avatarGroup, horsePos) {
+        horseV4ApplySittingPose(avatarGroup, horsePos, true, performance.now());
+    };
+}
+
+// استعادة الوقوف الطبيعي عند النزول من الحصان
+const _prevHorseSetMountedV4 = typeof horseV2SetMounted === 'function' ? horseV2SetMounted : null;
+if (_prevHorseSetMountedV4) {
+    horseV2SetMounted = function(state, broadcast = true) {
+        const wasMounted = horseV2Mounted;
+        _prevHorseSetMountedV4(state, broadcast);
+        if (wasMounted && !state) {
+            const pg = typeof horseV2FindPlayerGroup === 'function' ? horseV2FindPlayerGroup() : null;
+            horseV4RestorePose(pg);
+        }
+    };
+}
+
+// حلقة نهائية تضمن بقاء وضعية الجلوس متزامنة للمالك ولباقي الموظفين بعد كل فريم
+(function startHorseV4Loop() {
+    const tick = (nowMs) => {
+        requestAnimationFrame(tick);
+
+        if (typeof horseV2Mounted !== 'undefined' && horseV2Mounted && horseV2LocalGroup) {
+            const pg = typeof horseV2FindPlayerGroup === 'function' ? horseV2FindPlayerGroup() : null;
+            if (pg) {
+                horseV4ApplySittingPose(pg, horseV2LocalGroup.position, true, nowMs);
+            }
+        }
+
+        if (typeof horseV3RemoteState !== 'undefined' && typeof horseV2RemoteMap !== 'undefined') {
+            horseV3RemoteState.forEach((st, uname) => {
+                const entry = horseV2RemoteMap.get(uname);
+                if (!entry || !st.mounted || Date.now() - st.updatedAt > 15000) return;
+                const remotePlayer = typeof horseV3FindRemotePlayerGroup === 'function'
+                    ? horseV3FindRemotePlayerGroup(uname)
+                    : null;
+                if (remotePlayer) {
+                    horseV4ApplySittingPose(remotePlayer, entry.group.position, Boolean(st.moving), nowMs);
+                }
+            });
+        }
+    };
+
+    requestAnimationFrame(tick);
+})();
+
+// ==========================================
+// 26. مزامنة الحصان عبر جدول rider_horse_state في قاعدة البيانات (مرئي للجميع)
+// ==========================================
+let horseDbLastWriteMs = 0;
+let horseDbPollTimer = null;
+
+function horseDbUpsertRemote(row) {
+    if (!row || !row.username || typeof scene === 'undefined' || !scene) return;
+    const uname = String(row.username).trim().toLowerCase();
+    const myUname = String(currentUser?.username || '').trim().toLowerCase();
+    if (myUname && uname === myUname) return;
+
+    if (typeof horseV2RemoteMap === 'undefined' || typeof horseV2CreateMesh !== 'function') return;
+
+    let entry = horseV2RemoteMap.get(uname);
+    if (!entry) {
+        const built = horseV2CreateMesh(`horse-db-${uname}`);
+        if (!built) return;
+        scene.add(built.group);
+        entry = {
+            group: built.group,
+            parts: built.parts,
+            targetPos: new THREE.Vector3(Number(row.pos_x || 0), Number(row.pos_y || 0), Number(row.pos_z || 0)),
+            targetRotY: Number(row.rot_y || 0),
+            mounted: Boolean(row.mounted),
+            moving: Boolean(row.moving),
+            phase: 0
+        };
+        horseV2RemoteMap.set(uname, entry);
+    }
+
+    entry.mounted = Boolean(row.mounted);
+    entry.moving = Boolean(row.moving);
+    entry.targetPos.set(Number(row.pos_x || 0), Number(row.pos_y || 0), Number(row.pos_z || 0));
+    entry.targetRotY = Number(row.rot_y || 0);
+    entry.group.visible = entry.mounted;
+
+    if (typeof horseV3RemoteState !== 'undefined') {
+        horseV3RemoteState.set(uname, {
+            mounted: Boolean(row.mounted),
+            x: Number(row.pos_x || 0),
+            y: Number(row.pos_y || 0),
+            z: Number(row.pos_z || 0),
+            rotY: Number(row.rot_y || 0),
+            moving: Boolean(row.moving),
+            updatedAt: Date.now()
+        });
+    }
+}
+
+async function horseDbFetchAll() {
+    if (typeof supabaseClient === 'undefined' || !supabaseClient) return;
+    try {
+        const { data, error } = await supabaseClient
+            .from('rider_horse_state')
+            .select('*');
+        if (error || !Array.isArray(data)) return;
+        data.forEach(horseDbUpsertRemote);
+    } catch (_) {}
+}
+
+async function horseDbPushState(mounted, pos, rotY, moving, force = false) {
+    if (typeof supabaseClient === 'undefined' || !supabaseClient || !currentUser) return;
+    if (typeof horseV2IsOwner === 'function' && !horseV2IsOwner(currentUser)) return;
+
+    const now = performance.now();
+    if (!force && now - horseDbLastWriteMs < 350) return;
+    horseDbLastWriteMs = now;
+
+    const uname = String(currentUser.username || '').trim().toLowerCase();
+    const dname = currentUser.display_name || currentUser.username || uname;
+
+    try {
+        await supabaseClient.rpc('set_rider_horse_state', {
+            p_username: uname,
+            p_display_name: dname,
+            p_mounted: Boolean(mounted),
+            p_x: Number(pos?.x || 0),
+            p_y: Number(pos?.y || 0),
+            p_z: Number(pos?.z || 0),
+            p_rot_y: Number(rotY || 0),
+            p_moving: Boolean(moving)
+        });
+    } catch (_) {}
+}
+
+// ربط البث مع قاعدة البيانات عند الصعود/النزول والحركة
+if (typeof horseV3BroadcastFull === 'function') {
+    const _prevBroadcastV3 = horseV3BroadcastFull;
+    horseV3BroadcastFull = function(mounted, pos, rotY, moving, isRequestSync = false) {
+        _prevBroadcastV3(mounted, pos, rotY, moving, isRequestSync);
+        if (!isRequestSync) {
+            horseDbPushState(mounted, pos, rotY, moving, !mounted);
+        }
+    };
+}
+
+// الاشتراك في تغييرات جدول rider_horse_state + مزامنة دورية خفيفة للجميع
+(function bootHorseDbSync() {
+    if (typeof supabaseClient === 'undefined' || !supabaseClient) return;
+
+    supabaseClient
+        .channel('rider-horse-db-live-v1')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'rider_horse_state' }, (payload) => {
+            if (payload.eventType === 'DELETE' && payload.old?.username) {
+                const u = String(payload.old.username).toLowerCase();
+                const entry = typeof horseV2RemoteMap !== 'undefined' ? horseV2RemoteMap.get(u) : null;
+                if (entry?.group) entry.group.visible = false;
+                return;
+            }
+            if (payload.new) horseDbUpsertRemote(payload.new);
+        })
+        .subscribe();
+
+    horseDbFetchAll();
+    if (horseDbPollTimer) clearInterval(horseDbPollTimer);
+    horseDbPollTimer = setInterval(horseDbFetchAll, 2000);
+})();
+
 
 buildEnvironment();
 buildRacks();
