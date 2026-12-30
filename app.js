@@ -10673,6 +10673,3581 @@ emgSearchForm?.addEventListener('submit', (e) => {
     runEmergencyDeepScanSafe(emgQueryInput?.value || '');
 }, true);
 
+// ==========================================
+// 21. التمثال العملاق للمدير بجانب المخزن (يتغير تلقائياً مع شخصيتك)
+// ==========================================
+const MANAGER_STATUE_CONFIG = {
+    title: 'يوسف ( المدير )',
+    subTitle: 'المخزن الذكي — الوسام إكسبريس',
+    side: 'right',    // غيّرها إلى 'left' إذا كنت تريده على الجهة اليسرى من المخزن
+    offsetX: 0,       // إزاحة إضافية يمين (+) أو يسار (-)
+    offsetZ: 0,       // إزاحة إضافية للأمام (+) أو للخلف (-)
+    scale: 4.5,       // حجم التمثال العملاق (جرّب 3.8 إلى 5.5 حسب رغبتك)
+    facingAngle: null // null = توجيه تلقائي مائل نحو الكاميرا، أو ضع زاوية بالراديان مثل 0
+};
+
+let managerStatueRoot = null;
+let managerStatueAvatar = null;
+let managerStatueLimbs = null;
+let managerStatueLabel = null;
+let managerStatueRing = null;
+let managerStatuePlinthMat = null;
+let managerStatueLight = null;
+let managerStatueSig = '';
+let managerStatueBasePos = null;
+let managerStatueAnimFrame = null;
+let managerStatueChannelBound = false;
+
+function isManagerProfile(user) {
+    if (!user) return false;
+    const uname = String(user.username || '').trim().toLowerCase();
+    const dname = String(user.display_name || '');
+    return Boolean(user.is_admin) || uname === 'admin' || dname.includes('يوسف');
+}
+
+function getStatueAvatarSig(cfg) {
+    const base = typeof DEFAULT_AVATAR !== 'undefined' ? DEFAULT_AVATAR : {
+        gender: 'male', skin: '#f5cba7', hairStyle: 'short', hairColor: '#1e293b',
+        shirtColor: '#2563eb', pantsColor: '#1e293b', accessory: 'none'
+    };
+    const c = { ...base, ...(cfg || {}) };
+    return [
+        c.gender, c.skin, c.hairStyle, c.hairColor, c.shirtColor, c.pantsColor, c.accessory
+    ].map(x => String(x || '')).join('|');
+}
+
+function readCachedManagerAvatar() {
+    try {
+        const raw = localStorage.getItem('wh_manager_statue_avatar');
+        return raw ? JSON.parse(raw) : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function saveCachedManagerAvatar(cfg) {
+    try {
+        if (cfg && typeof cfg === 'object') {
+            localStorage.setItem('wh_manager_statue_avatar', JSON.stringify(cfg));
+        }
+    } catch (_) {}
+}
+
+function readAvatarFromStudioForm() {
+    return {
+        gender: document.getElementById('av-gender')?.value || 'male',
+        hairStyle: document.getElementById('av-hair-style')?.value || 'short',
+        skin: document.getElementById('av-skin')?.value || '#f5cba7',
+        hairColor: document.getElementById('av-hair-color')?.value || '#1e293b',
+        shirtColor: document.getElementById('av-shirt-color')?.value || '#2563eb',
+        pantsColor: document.getElementById('av-pants-color')?.value || '#1e293b',
+        accessory: document.getElementById('av-accessory')?.value || 'none'
+    };
+}
+
+// حساب مكان التمثال بدقة بجانب الجدار الخارجي للمخزن بدون تداخل مع أي رف
+function computeManagerStatuePosition() {
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    let found = false;
+
+    const addPt = (x, z) => {
+        if (!Number.isFinite(x) || !Number.isFinite(z)) return;
+        found = true;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+    };
+
+    if (typeof shelfRegistry !== 'undefined' && shelfRegistry) {
+        shelfRegistry.forEach((_, shelfId) => {
+            const p = typeof emgSafeShelfPos === 'function'
+                ? emgSafeShelfPos(shelfId)
+                : (typeof getShelfWorldPositionSafe === 'function' ? getShelfWorldPositionSafe(shelfId) : null);
+            if (p) addPt(p.x, p.z);
+        });
+    }
+
+    if (typeof ZONE_NODES !== 'undefined' && ZONE_NODES) {
+        Object.values(ZONE_NODES).forEach(n => {
+            if (n && Number.isFinite(n.x) && Number.isFinite(n.z)) addPt(n.x, n.z);
+        });
+    }
+
+    if (!found) {
+        minX = -6; maxX = 6; minZ = -6; maxZ = 6;
+    }
+
+    const cz = (minZ + maxZ) / 2;
+    const isLeft = MANAGER_STATUE_CONFIG.side === 'left';
+    const gapFromWall = isLeft ? -6.2 : 5.6;
+    const x = (isLeft ? minX : maxX) + gapFromWall + MANAGER_STATUE_CONFIG.offsetX;
+    const z = cz + 1.2 + MANAGER_STATUE_CONFIG.offsetZ;
+
+    return new THREE.Vector3(x, 0, z);
+}
+
+// رسم لافتة ملكية فائقة الوضوح فوق رأس التمثال (مع تاج ذهبي مرسوم)
+function createManagerBannerSprite(text) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1024;
+    canvas.height = 300;
+    const ctx = canvas.getContext('2d');
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // تاج ذهبي ملكي فوق الإطار
+    const cx = canvas.width / 2;
+    ctx.save();
+    ctx.fillStyle = '#fbbf24';
+    ctx.strokeStyle = '#92400e';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(cx - 56, 78);
+    ctx.lineTo(cx - 66, 26);
+    ctx.lineTo(cx - 24, 52);
+    ctx.lineTo(cx, 10);
+    ctx.lineTo(cx + 24, 52);
+    ctx.lineTo(cx + 66, 26);
+    ctx.lineTo(cx + 56, 78);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // جواهر صغيرة على رؤوس التاج
+    [
+        [cx - 66, 26], [cx, 10], [cx + 66, 26]
+    ].forEach(([gx, gy]) => {
+        ctx.beginPath();
+        ctx.arc(gx, gy, 7, 0, Math.PI * 2);
+        ctx.fillStyle = '#fef08a';
+        ctx.fill();
+        ctx.stroke();
+    });
+    ctx.restore();
+
+    // خلفية اللافتة الملكية
+    const rx = 56, ry = 88, rw = canvas.width - 112, rh = 186, rad = 42;
+    const bgGrad = ctx.createLinearGradient(0, ry, 0, ry + rh);
+    bgGrad.addColorStop(0, 'rgba(15, 23, 42, 0.96)');
+    bgGrad.addColorStop(1, 'rgba(30, 58, 138, 0.96)');
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(245, 158, 11, 0.55)';
+    ctx.shadowBlur = 22;
+    ctx.fillStyle = bgGrad;
+    ctx.beginPath();
+    ctx.roundRect(rx, ry, rw, rh, rad);
+    ctx.fill();
+    ctx.restore();
+
+    // إطار ذهبي مزدوج
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.roundRect(rx, ry, rw, rh, rad);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(254, 240, 138, 0.5)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(rx + 14, ry + 14, rw - 28, rh - 28, rad - 12);
+    ctx.stroke();
+
+    // نص الاسم فوق التمثال
+    ctx.direction = 'rtl';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    const txtGrad = ctx.createLinearGradient(0, ry + 35, 0, ry + rh - 35);
+    txtGrad.addColorStop(0, '#fef9c3');
+    txtGrad.addColorStop(0.55, '#fde047');
+    txtGrad.addColorStop(1, '#f59e0b');
+
+    ctx.font = 'bold 84px Tahoma, "Segoe UI", Arial, sans-serif';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+    ctx.fillText(text, cx + 3, ry + rh / 2 + 5);
+    ctx.fillStyle = txtGrad;
+    ctx.fillText(text, cx, ry + rh / 2);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    if ('colorSpace' in tex && THREE.SRGBColorSpace) {
+        tex.colorSpace = THREE.SRGBColorSpace;
+    }
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+    const sprite = new THREE.Sprite(mat);
+    sprite.scale.set(8.6, 2.52, 1);
+    sprite.renderOrder = 999;
+    return sprite;
+}
+
+// لوحة نحاسية أنيقة على واجهة القاعدة
+function createPedestalPlaqueMesh(subText) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+
+    const grad = ctx.createLinearGradient(0, 0, 512, 128);
+    grad.addColorStop(0, '#78350f');
+    grad.addColorStop(0.5, '#d97706');
+    grad.addColorStop(1, '#92400e');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.roundRect(4, 4, 504, 120, 18);
+    ctx.fill();
+
+    ctx.strokeStyle = '#fde68a';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.roundRect(12, 12, 488, 104, 12);
+    ctx.stroke();
+
+    ctx.direction = 'rtl';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fef9c3';
+    ctx.font = 'bold 31px Tahoma, "Segoe UI", Arial, sans-serif';
+    ctx.fillText(subText, 256, 65);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    if ('colorSpace' in tex && THREE.SRGBColorSpace) {
+        tex.colorSpace = THREE.SRGBColorSpace;
+    }
+    return new THREE.Mesh(
+        new THREE.PlaneGeometry(2.8, 0.68),
+        new THREE.MeshBasicMaterial({ map: tex, transparent: true })
+    );
+}
+
+function disposeObject3D(obj) {
+    if (!obj) return;
+    obj.traverse(child => {
+        try {
+            if (child.geometry) child.geometry.dispose();
+            if (child.material) {
+                const mats = Array.isArray(child.material) ? child.material : [child.material];
+                mats.forEach(m => {
+                    if (m.map && m.map.dispose) m.map.dispose();
+                    if (m.dispose) m.dispose();
+                });
+            }
+        } catch (_) {}
+    });
+}
+
+function updateManagerStatueTheme() {
+    const isDark = document.body.classList.contains('dark-mode');
+    if (managerStatuePlinthMat) {
+        managerStatuePlinthMat.color.setHex(isDark ? 0x1e293b : 0xf8fafc);
+    }
+    if (managerStatueLight) {
+        managerStatueLight.intensity = isDark ? 1.8 : 0.7;
+    }
+}
+
+function ensureManagerStatuePedestal() {
+    if (managerStatueRoot) return;
+    managerStatueBasePos = computeManagerStatuePosition();
+
+    managerStatueRoot = new THREE.Group();
+    managerStatueRoot.name = 'manager-giant-statue-root';
+    managerStatueRoot.position.copy(managerStatueBasePos);
+
+    const facing = MANAGER_STATUE_CONFIG.facingAngle !== null
+        ? MANAGER_STATUE_CONFIG.facingAngle
+        : (MANAGER_STATUE_CONFIG.side === 'left' ? 0.22 : -0.22);
+    managerStatueRoot.rotation.y = facing;
+
+    const goldMat = new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        emissive: 0x92400e,
+        emissiveIntensity: 0.22,
+        metalness: 0.82,
+        roughness: 0.24
+    });
+
+    const darkMarbleMat = new THREE.MeshStandardMaterial({
+        color: 0x0f172a,
+        metalness: 0.25,
+        roughness: 0.35
+    });
+
+    const isDark = document.body.classList.contains('dark-mode');
+    managerStatuePlinthMat = new THREE.MeshStandardMaterial({
+        color: isDark ? 0x1e293b : 0xf8fafc,
+        metalness: 0.12,
+        roughness: 0.3
+    });
+
+    // الدرجة السفلية العريضة
+    const step1 = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.48, 5.2), darkMarbleMat);
+    step1.position.y = 0.24;
+    step1.receiveShadow = true;
+    step1.castShadow = true;
+    managerStatueRoot.add(step1);
+
+    // حزام ذهبي للدرجة السفلية
+    const trim1 = new THREE.Mesh(new THREE.BoxGeometry(5.32, 0.1, 5.32), goldMat);
+    trim1.position.y = 0.48;
+    managerStatueRoot.add(trim1);
+
+    // بدن المنصة الرخامية
+    const step2 = new THREE.Mesh(new THREE.BoxGeometry(3.9, 1.05, 3.9), managerStatuePlinthMat);
+    step2.position.y = 1.04;
+    step2.receiveShadow = true;
+    step2.castShadow = true;
+    managerStatueRoot.add(step2);
+
+    // غطاء المنصة الذهبي العلوي
+    const topCap = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.16, 4.2), goldMat);
+    topCap.position.y = 1.62;
+    topCap.receiveShadow = true;
+    topCap.castShadow = true;
+    managerStatueRoot.add(topCap);
+
+    // لوحة أمامية ذهبية على القاعدة
+    const plaque = createPedestalPlaqueMesh(MANAGER_STATUE_CONFIG.subTitle);
+    plaque.position.set(0, 1.04, 1.98);
+    managerStatueRoot.add(plaque);
+
+    // حلقة هالة ذهبية مضيئة تدور بهدوء حول القاعدة
+    managerStatueRing = new THREE.Mesh(
+        new THREE.TorusGeometry(3.15, 0.07, 14, 64),
+        new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.72 })
+    );
+    managerStatueRing.rotation.x = Math.PI / 2;
+    managerStatueRing.position.y = 0.12;
+    managerStatueRoot.add(managerStatueRing);
+
+    // إضاءة درامية ناعمة تبرز التمثال في الوضع النهاري والليلي
+    managerStatueLight = new THREE.PointLight(0xfde68a, isDark ? 1.8 : 0.7, 22, 1.4);
+    managerStatueLight.position.set(0, 7.5, 4.5);
+    managerStatueRoot.add(managerStatueLight);
+
+    scene.add(managerStatueRoot);
+}
+
+function buildOrUpdateManagerStatue(avatarCfg) {
+    if (typeof scene === 'undefined' || !scene || typeof createRobloxAvatarMesh !== 'function') return;
+
+    const base = typeof DEFAULT_AVATAR !== 'undefined' ? DEFAULT_AVATAR : {
+        gender: 'male', skin: '#f5cba7', hairStyle: 'short', hairColor: '#1e293b',
+        shirtColor: '#2563eb', pantsColor: '#1e293b', accessory: 'none'
+    };
+    const mergedCfg = { ...base, ...(avatarCfg || {}) };
+    const nextSig = getStatueAvatarSig(mergedCfg);
+
+    if (managerStatueRoot && managerStatueAvatar && nextSig === managerStatueSig) return;
+
+    ensureManagerStatuePedestal();
+
+    // إزالة التمثال القديم قبل بناء الجديد
+    if (managerStatueAvatar) {
+        managerStatueRoot.remove(managerStatueAvatar);
+        disposeObject3D(managerStatueAvatar);
+        managerStatueAvatar = null;
+        managerStatueLimbs = null;
+    }
+    if (managerStatueLabel) {
+        managerStatueRoot.remove(managerStatueLabel);
+        disposeObject3D(managerStatueLabel);
+        managerStatueLabel = null;
+    }
+
+    const built = createRobloxAvatarMesh(MANAGER_STATUE_CONFIG.title, mergedCfg);
+
+    // إزالة الاسم الصغير الموجود داخل الشخصية الأصلية لمنع تكرار الاسم
+    const spritesToRemove = [];
+    built.group.traverse(child => {
+        if (child.isSprite) spritesToRemove.push(child);
+        if (child.isMesh) {
+            child.castShadow = true;
+            child.receiveShadow = true;
+        }
+    });
+    spritesToRemove.forEach(sp => { if (sp.parent) sp.parent.remove(sp); });
+
+    // تكبير التمثال إلى حجم عملاق وتثبيت قدميه تماماً فوق المنصة الذهبية
+    built.group.scale.setScalar(MANAGER_STATUE_CONFIG.scale);
+    built.group.position.set(0, 0, 0);
+    built.group.updateMatrixWorld(true);
+
+    const bbox = new THREE.Box3().setFromObject(built.group);
+    const pedestalTopY = 1.70;
+    const minY = Number.isFinite(bbox.min.y) ? bbox.min.y : 0;
+    const maxY = Number.isFinite(bbox.max.y) ? bbox.max.y : 8;
+    built.group.position.y = pedestalTopY - minY;
+
+    // وضعية وقوف فخمة (ذراع مرفوعة قليلاً للترحيب)
+    if (built.limbs?.rightArmPivot) built.limbs.rightArmPivot.rotation.x = -0.35;
+    if (built.limbs?.leftArmPivot) built.limbs.leftArmPivot.rotation.z = 0.08;
+
+    managerStatueRoot.add(built.group);
+    managerStatueAvatar = built.group;
+    managerStatueLimbs = built.limbs;
+    managerStatueSig = nextSig;
+
+    // تثبيت اللافتة الملكية الكبيرة فوق رأس التمثال
+    const statueHeadTopY = pedestalTopY + (maxY - minY);
+    managerStatueLabel = createManagerBannerSprite(MANAGER_STATUE_CONFIG.title);
+    managerStatueLabel.position.set(0, statueHeadTopY + 1.85, 0);
+    managerStatueLabel.userData.baseY = statueHeadTopY + 1.85;
+    managerStatueRoot.add(managerStatueLabel);
+
+    saveCachedManagerAvatar(mergedCfg);
+    startManagerStatueAnimation();
+}
+
+function startManagerStatueAnimation() {
+    if (managerStatueAnimFrame) return;
+    const tick = (nowMs) => {
+        managerStatueAnimFrame = requestAnimationFrame(tick);
+        if (!managerStatueRoot) return;
+        const t = nowMs * 0.001;
+
+        if (managerStatueRing) {
+            managerStatueRing.rotation.z = t * 0.55;
+            managerStatueRing.material.opacity = 0.58 + Math.sin(t * 2.2) * 0.2;
+        }
+        if (managerStatueLabel && managerStatueLabel.userData.baseY !== undefined) {
+            managerStatueLabel.position.y = managerStatueLabel.userData.baseY + Math.sin(t * 1.9) * 0.16;
+        }
+        if (managerStatueLimbs?.rightArmPivot) {
+            managerStatueLimbs.rightArmPivot.rotation.x = -0.35 + Math.sin(t * 1.6) * 0.09;
+        }
+    };
+    managerStatueAnimFrame = requestAnimationFrame(tick);
+}
+
+async function fetchLatestManagerAvatarFromDB() {
+    if (typeof supabaseClient === 'undefined' || !supabaseClient) return null;
+    try {
+        const { data, error } = await supabaseClient
+            .from('warehouse_users')
+            .select('username, display_name, is_admin, avatar')
+            .or('is_admin.eq.true,display_name.ilike.%يوسف%')
+            .limit(8);
+
+        if (error || !data || !data.length) return null;
+        const target = data.find(u => String(u.display_name || '').includes('يوسف'))
+            || data.find(u => u.is_admin)
+            || data[0];
+        return target?.avatar || null;
+    } catch (_) {
+        return null;
+    }
+}
+
+async function syncManagerStatueNow() {
+    // 1) إذا كنت أنت يوسف/المدير استخدم شخصيتك الحالية فوراً
+    if (typeof currentUser !== 'undefined' && isManagerProfile(currentUser) && currentUser.avatar) {
+        buildOrUpdateManagerStatue(currentUser.avatar);
+        return;
+    }
+
+    // 2) فحص جلسات المتواجدين الآن (لرؤية أي تحديث مباشر من المدير)
+    if (typeof liveUsersCache !== 'undefined' && liveUsersCache) {
+        for (const u of liveUsersCache.values()) {
+            if (isManagerProfile(u) && u.avatar) {
+                buildOrUpdateManagerStatue(u.avatar);
+                return;
+            }
+        }
+    }
+
+    // 3) عرض النسخة المخزّنة محلياً مؤقتاً ثم الجلب من قاعدة البيانات
+    const cached = readCachedManagerAvatar();
+    if (cached && !managerStatueAvatar) {
+        buildOrUpdateManagerStatue(cached);
+    }
+
+    const dbAvatar = await fetchLatestManagerAvatarFromDB();
+    if (dbAvatar) {
+        buildOrUpdateManagerStatue(dbAvatar);
+    } else if (!managerStatueAvatar) {
+        buildOrUpdateManagerStatue(cached || (typeof DEFAULT_AVATAR !== 'undefined' ? DEFAULT_AVATAR : null));
+    }
+}
+
+function bindManagerStatueRealtime() {
+    if (managerStatueChannelBound) return;
+    managerStatueChannelBound = true;
+
+    // تحديث فوري بمجرد الضغط على زر حفظ الشخصية
+    document.getElementById('save-avatar-btn')?.addEventListener('click', () => {
+        if (!isManagerProfile(currentUser)) return;
+        const freshCfg = readAvatarFromStudioForm();
+        buildOrUpdateManagerStatue(freshCfg);
+        if (typeof presenceChannel !== 'undefined' && presenceChannel) {
+            presenceChannel.send({
+                type: 'broadcast',
+                event: 'manager_statue_update',
+                payload: { avatar: freshCfg }
+            }).catch(() => {});
+        }
+        setTimeout(() => {
+            if (currentUser?.avatar) buildOrUpdateManagerStatue(currentUser.avatar);
+        }, 700);
+    });
+
+    // مواكبة تغيير الوضع الليلي / النهاري
+    document.getElementById('theme-toggle-btn')?.addEventListener('click', () => {
+        setTimeout(updateManagerStatueTheme, 60);
+    });
+
+    // متابعة أي تغيير في حساب المدير من جدول المستخدمين مباشرةً
+    if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+        supabaseClient
+            .channel('manager-statue-sync-v1')
+            .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'warehouse_users' }, ({ new: row }) => {
+                if (row && isManagerProfile(row) && row.avatar) {
+                    buildOrUpdateManagerStatue(row.avatar);
+                }
+            })
+            .subscribe();
+    }
+
+    // متابعة مستمرة خفيفة لتحديث التمثال إذا بدّل المدير ملابسه من أي جهاز آخر
+    setInterval(() => {
+        if (typeof currentUser !== 'undefined' && isManagerProfile(currentUser) && currentUser.avatar) {
+            if (getStatueAvatarSig(currentUser.avatar) !== managerStatueSig) {
+                buildOrUpdateManagerStatue(currentUser.avatar);
+            }
+            return;
+        }
+        if (typeof liveUsersCache !== 'undefined' && liveUsersCache) {
+            for (const u of liveUsersCache.values()) {
+                if (isManagerProfile(u) && u.avatar && getStatueAvatarSig(u.avatar) !== managerStatueSig) {
+                    buildOrUpdateManagerStatue(u.avatar);
+                    break;
+                }
+            }
+        }
+    }, 1500);
+}
+
+// التشغيل الآمن بعد اكتمال بناء المخزن والرفوف
+(function bootManagerStatueWhenReady(attempt = 0) {
+    const ready = typeof scene !== 'undefined' && scene && typeof shelfRegistry !== 'undefined' && shelfRegistry.size > 0;
+    if (ready || attempt >= 25) {
+        bindManagerStatueRealtime();
+        syncManagerStatueNow();
+    } else {
+        setTimeout(() => bootManagerStatueWhenReady(attempt + 1), 250);
+    }
+})();
+
+// ==========================================
+// 22. مساعد المخزن الذكي المشترك (AI Warehouse Copilot + صلاحية)
+//     + فحص حالة الكرتون تلقائياً بالرؤية الذكية (Auto Damage Check)
+// ==========================================
+
+// ------------------------------------------
+// 1. أدوات مشتركة لقراءة مفتاح الـ API والاتصال بـ Gemini بمرونة
+// ------------------------------------------
+function getGeminiApiKeySafe() {
+    const inputVal = document.getElementById('api-key-input')?.value?.trim();
+    if (inputVal && inputVal.length > 12) return inputVal;
+
+    const candidateKeys = [
+        'gemini_api_key', 'wh_gemini_api_key', 'geminiApiKey',
+        'GEMINI_API_KEY', 'apiKey', 'api_key', 'wh_api_key', 'geminiKey'
+    ];
+    for (const k of candidateKeys) {
+        try {
+            const v = localStorage.getItem(k);
+            if (v && v.trim().length > 12) return v.trim();
+        } catch (_) {}
+    }
+    // فحص أي مفتاح محفوظ يبدأ ببادئة Gemini القياسية
+    try {
+        for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            const v = localStorage.getItem(k) || '';
+            if (/^AIza[0-9A-Za-z\-_]{25,}$/.test(v.trim())) return v.trim();
+        }
+    } catch (_) {}
+    return '';
+}
+
+async function callGeminiGeneralSafe({ promptText, imageDataUrl = null, systemInstruction = '', jsonMode = false }) {
+    const key = getGeminiApiKeySafe();
+    if (!key) throw new Error('NO_API_KEY');
+
+    const parts = [];
+    if (promptText) parts.push({ text: promptText });
+    if (imageDataUrl && String(imageDataUrl).startsWith('data:')) {
+        const commaIdx = imageDataUrl.indexOf(',');
+        if (commaIdx !== -1) {
+            const header = imageDataUrl.slice(0, commaIdx);
+            const base64 = imageDataUrl.slice(commaIdx + 1);
+            const mimeMatch = header.match(/data:([^;]+);/);
+            parts.push({
+                inlineData: {
+                    mimeType: mimeMatch ? mimeMatch[1] : 'image/jpeg',
+                    data: base64
+                }
+            });
+        }
+    }
+
+    const body = {
+        contents: [{ role: 'user', parts }],
+        generationConfig: { temperature: jsonMode ? 0.15 : 0.45 }
+    };
+    if (systemInstruction) {
+        body.systemInstruction = { parts: [{ text: systemInstruction }] };
+    }
+    if (jsonMode) {
+        body.generationConfig.responseMimeType = 'application/json';
+    }
+
+    const models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+    let lastErr = null;
+
+    for (const model of models) {
+        try {
+            const res = await fetch(
+                `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
+                {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                }
+            );
+            const data = await res.json();
+            if (!res.ok) {
+                lastErr = new Error(data?.error?.message || `HTTP ${res.status}`);
+                continue;
+            }
+            const outText = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('').trim();
+            if (outText) return outText;
+        } catch (err) {
+            lastErr = err;
+        }
+    }
+    throw lastErr || new Error('تعذر الاتصال بخدمة الذكاء الاصطناعي');
+}
+
+async function compressFileForVisionSafe(file, maxDim = 960, quality = 0.78) {
+    if (typeof compressImageToDataUrl === 'function') {
+        try {
+            const d = await compressImageToDataUrl(file, maxDim, quality);
+            if (d) return d;
+        } catch (_) {}
+    }
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('تعذر قراءة ملف الصورة'));
+        reader.onload = () => {
+            const img = new Image();
+            img.onerror = () => reject(new Error('الصورة غير صالحة'));
+            img.onload = () => {
+                const ratio = Math.min(1, maxDim / Math.max(img.width, img.height));
+                const w = Math.max(1, Math.round(img.width * ratio));
+                const h = Math.max(1, Math.round(img.height * ratio));
+                const c = document.createElement('canvas');
+                c.width = w;
+                c.height = h;
+                c.getContext('2d').drawImage(img, 0, 0, w, h);
+                resolve(c.toDataURL('image/jpeg', quality));
+            };
+            img.src = reader.result;
+        };
+        reader.readAsDataURL(file);
+    });
+}
+
+// ------------------------------------------
+// 2. تسجيل صلاحية مساعد المخزن الذكي داخل لوحة المدير
+// ------------------------------------------
+if (typeof PERM_LABELS !== 'undefined' && Array.isArray(PERM_LABELS)) {
+    if (!PERM_LABELS.some(p => p.key === 'use_ai_copilot')) {
+        PERM_LABELS.push({ key: 'use_ai_copilot', label: 'استخدام مساعد المخزن الذكي (AI)' });
+    }
+}
+
+const _prevHasPerm22 = hasPerm;
+hasPerm = function(key) {
+    if (!currentUser) return false;
+    if (currentUser.is_admin) return true;
+    if (key === 'use_ai_copilot') {
+        return currentUser.permissions?.use_ai_copilot === true;
+    }
+    return _prevHasPerm22(key);
+};
+
+// ------------------------------------------
+// 3. مساعد المخزن الذكي المشترك (AI Warehouse Copilot)
+// ------------------------------------------
+const copilotFab = document.getElementById('copilot-fab');
+const copilotFabBadge = document.getElementById('copilot-fab-badge');
+const copilotSidebarBtn = document.getElementById('open-copilot-btn');
+const copilotSidebarBadge = document.getElementById('copilot-unread-badge');
+const copilotPanel = document.getElementById('copilot-panel');
+const copilotMessagesEl = document.getElementById('copilot-messages');
+const copilotTypingEl = document.getElementById('copilot-typing');
+const copilotForm = document.getElementById('copilot-form');
+const copilotInput = document.getElementById('copilot-input');
+const copilotSendBtn = document.getElementById('copilot-send-btn');
+const copilotAskAiCb = document.getElementById('copilot-ask-ai-cb');
+const copilotClearBtn = document.getElementById('copilot-clear-btn');
+const copilotStorageHint = document.getElementById('copilot-storage-hint');
+
+let copilotMessages = [];
+let copilotTableReady = true;
+let copilotChannel = null;
+let copilotUnreadCount = 0;
+let copilotBusy = false;
+const COPILOT_LOCAL_KEY = 'wh_copilot_messages_fallback_v1';
+
+function updateCopilotUnreadBadges() {
+    const show = copilotUnreadCount > 0;
+    const text = copilotUnreadCount > 99 ? '99+' : String(copilotUnreadCount);
+    if (copilotFabBadge) {
+        copilotFabBadge.textContent = text;
+        copilotFabBadge.classList.toggle('hidden', !show);
+    }
+    if (copilotSidebarBadge) {
+        copilotSidebarBadge.textContent = text;
+        copilotSidebarBadge.classList.toggle('hidden', !show);
+    }
+    if (copilotFab) copilotFab.classList.toggle('has-unread', show);
+}
+
+function applyCopilotPermissionUI() {
+    const allowed = hasPerm('use_ai_copilot');
+    copilotFab?.classList.toggle('hidden', !allowed);
+    copilotSidebarBtn?.classList.toggle('hidden', !allowed);
+    copilotClearBtn?.classList.toggle('hidden', !currentUser?.is_admin);
+    if (!allowed) {
+        copilotPanel?.classList.add('hidden');
+        copilotUnreadCount = 0;
+        updateCopilotUnreadBadges();
+    }
+}
+
+const _prevApplyPerms22 = applyPermissionsUI;
+applyPermissionsUI = function() {
+    _prevApplyPerms22();
+    applyCopilotPermissionUI();
+};
+
+function genCopilotMsgId(prefix = 'CP') {
+    return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+}
+
+function saveCopilotFallbackLocal() {
+    try {
+        localStorage.setItem(COPILOT_LOCAL_KEY, JSON.stringify(copilotMessages.slice(-120)));
+    } catch (_) {}
+}
+
+function loadCopilotFallbackLocal() {
+    try {
+        const raw = localStorage.getItem(COPILOT_LOCAL_KEY);
+        const arr = raw ? JSON.parse(raw) : [];
+        return Array.isArray(arr) ? arr : [];
+    } catch (_) {
+        return [];
+    }
+}
+
+function formatCopilotRichText(raw) {
+    let s = escHtml(String(raw || ''));
+    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/`([^`]+)`/g, '<code dir="ltr">$1</code>');
+    return s;
+}
+
+function renderCopilotMessages() {
+    if (!copilotMessagesEl) return;
+    if (!copilotMessages.length) {
+        copilotMessagesEl.innerHTML = `
+            <div class="empty-msg" style="padding:26px 14px;">
+                <div style="font-size:2rem;margin-bottom:6px;">🤖</div>
+                <strong>أهلاً بك في مساعد المخزن الذكي!</strong>
+                <div class="subtitle" style="margin-top:6px;">المحادثة مشتركة وتظهر لكل الموظفين المخوّلين. اضغط أحد الأسئلة السريعة بالأعلى أو اكتب سؤالك عن أي طرد أو عميل.</div>
+            </div>
+        `;
+        return;
+    }
+
+    const sorted = [...copilotMessages].sort((a, b) =>
+        new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()
+    );
+
+    copilotMessagesEl.innerHTML = sorted.map(msg => {
+        const isAi = msg.role === 'ai';
+        const isMine = !isAi && currentUser && msg.sender_username && msg.sender_username === currentUser.username;
+        const timeStr = msg.created_at
+            ? new Date(msg.created_at).toLocaleTimeString('ar-IQ', { hour: '2-digit', minute: '2-digit' })
+            : '';
+
+        return `
+            <div class="cp-msg ${isAi ? 'ai' : 'user'} ${isMine ? 'mine' : ''}">
+                <div class="cp-msg-head">
+                    <span>${isAi ? '🤖 مساعد المخزن الذكي (AI)' : `👤 ${escHtml(msg.sender_name || 'موظف')}${msg.sender_role === 'مدير' ? ' ★' : ''}`}</span>
+                    <small>${escHtml(timeStr)}</small>
+                </div>
+                <div class="cp-msg-body">${formatCopilotRichText(msg.content)}</div>
+                ${isAi ? `
+                    <div class="cp-msg-foot">
+                        <button type="button" class="cp-copy-btn" data-cp-copy="${escHtml(msg.id)}">📋 نسخ الإجابة</button>
+                    </div>
+                ` : ''}
+            </div>
+        `;
+    }).join('');
+
+    copilotMessagesEl.scrollTop = copilotMessagesEl.scrollHeight;
+}
+
+function upsertCopilotMessage(msg, isIncomingLive = false) {
+    if (!msg || !msg.id) return;
+    if (copilotMessages.some(m => m.id === msg.id)) return;
+    copilotMessages.push(msg);
+    if (copilotMessages.length > 200) copilotMessages = copilotMessages.slice(-200);
+    saveCopilotFallbackLocal();
+    renderCopilotMessages();
+
+    if (isIncomingLive && copilotPanel?.classList.contains('hidden')) {
+        const isMine = msg.role === 'user' && currentUser && msg.sender_username === currentUser.username;
+        if (!isMine && hasPerm('use_ai_copilot')) {
+            copilotUnreadCount++;
+            updateCopilotUnreadBadges();
+        }
+    }
+}
+
+async function fetchCopilotMessages() {
+    if (!copilotTableReady) {
+        copilotMessages = loadCopilotFallbackLocal();
+        renderCopilotMessages();
+        return;
+    }
+    try {
+        const { data, error } = await supabaseClient
+            .from('copilot_messages')
+            .select('*')
+            .order('created_at', { ascending: false })
+            .limit(120);
+
+        if (error) {
+            if (error.code === '42P01' || String(error.message || '').includes('copilot_messages')) {
+                copilotTableReady = false;
+                if (copilotStorageHint) copilotStorageHint.textContent = 'مؤقت (شغّل SQL copilot_messages للحفظ الدائم)';
+                copilotMessages = loadCopilotFallbackLocal();
+                renderCopilotMessages();
+            }
+            return;
+        }
+        if (copilotStorageHint) copilotStorageHint.textContent = '';
+        copilotMessages = (data || []).reverse();
+        saveCopilotFallbackLocal();
+        renderCopilotMessages();
+    } catch (_) {
+        copilotMessages = loadCopilotFallbackLocal();
+        renderCopilotMessages();
+    }
+}
+
+async function persistCopilotMessage(msg) {
+    upsertCopilotMessage(msg, false);
+    if (copilotChannel) {
+        copilotChannel.send({ type: 'broadcast', event: 'new_msg', payload: msg }).catch(() => {});
+    }
+    if (copilotTableReady) {
+        const { error } = await supabaseClient.from('copilot_messages').insert([msg]);
+        if (error && (error.code === '42P01' || String(error.message || '').includes('copilot_messages'))) {
+            copilotTableReady = false;
+            if (copilotStorageHint) copilotStorageHint.textContent = 'مؤقت (شغّل SQL copilot_messages للحفظ الدائم)';
+        }
+    }
+}
+
+function setupCopilotRealtime() {
+    if (copilotChannel || typeof supabaseClient === 'undefined' || !supabaseClient) return;
+    copilotChannel = supabaseClient.channel('warehouse-copilot-live-v1', {
+        config: { broadcast: { self: false } }
+    });
+    copilotChannel
+        .on('broadcast', { event: 'new_msg' }, ({ payload }) => {
+            if (payload && payload.id) upsertCopilotMessage(payload, true);
+        })
+        .on('broadcast', { event: 'clear_all' }, () => {
+            copilotMessages = [];
+            saveCopilotFallbackLocal();
+            renderCopilotMessages();
+        })
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'copilot_messages' }, ({ new: row }) => {
+            if (row && row.id) upsertCopilotMessage(row, true);
+        })
+        .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'copilot_messages' }, () => {
+            fetchCopilotMessages();
+        })
+        .subscribe();
+}
+
+// بناء ملخص حي ودقيق لبيانات المخزن يقرأه المساعد قبل كل رد
+function buildWarehouseContextForCopilot() {
+    const safeShip = Array.isArray(shipments) ? shipments : [];
+    const safeArch = Array.isArray(archive) ? archive : [];
+    const safeFailed = Array.isArray(failedQueue) ? failedQueue : [];
+    const totals = typeof calculateUniqueTotals === 'function' ? calculateUniqueTotals(safeShip) : { totalWeight: 0, totalCbm: 0 };
+    const occupiedShelves = [...new Set(safeShip.map(s => s.shelf_id).filter(Boolean))];
+    const totalShelves = Array.isArray(ALL_SHELVES) ? ALL_SHELVES.length : 49;
+    const emptyShelves = Array.isArray(ALL_SHELVES) ? ALL_SHELVES.filter(sh => !occupiedShelves.includes(sh)) : [];
+
+    const agingItems = safeShip.filter(s => typeof isAging === 'function' && isAging(s.created_at));
+    const anomalyItems = safeShip.filter(s => typeof detectShipmentAnomalies === 'function' && detectShipmentAnomalies(s).length > 0);
+    const seaOver02 = safeShip.filter(s => String(s.shipping_type || '').includes('بحر') && Number(s.cbm || 0) > 0.2);
+
+    const agingByClient = new Map();
+    agingItems.forEach(s => {
+        const key = `${s.client_name || 'بدون اسم'}${s.client_code ? ` (${s.client_code})` : ''}`;
+        agingByClient.set(key, (agingByClient.get(key) || 0) + 1);
+    });
+    const topAgingClients = [...agingByClient.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 8)
+        .map(([k, c]) => `${k}: ${c} طرد متأخر`);
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const deliveredToday = safeArch.filter(a => String(a.delivered_at || '').slice(0, 10) === todayStr).length;
+    const enteredToday = safeShip.filter(s => String(s.created_at || '').slice(0, 10) === todayStr).length;
+
+    const rowsCompact = safeShip.slice(0, 260).map(s => {
+        const days = s.created_at ? Math.floor((Date.now() - new Date(s.created_at).getTime()) / 86400000) : 0;
+        const flagAging = typeof isAging === 'function' && isAging(s.created_at) ? 'متأخر' : 'عادي';
+        const hasAnom = typeof detectShipmentAnomalies === 'function' && detectShipmentAnomalies(s).length > 0 ? 'تناقض' : '';
+        return [
+            s.pkg_code || s.tracking_number || '-',
+            s.tracking_number || '-',
+            s.client_name || '-',
+            s.client_code || '-',
+            s.shelf_id || '-',
+            `${Number(s.weight_kg || 0)}kg`,
+            `${Number(s.cbm || 0)}CBM`,
+            s.shipping_type || '-',
+            s.packaging_type || '-',
+            `${days}يوم(${flagAging}${hasAnom ? '+' + hasAnom : ''})`,
+            s.goods_type || '-',
+            (s.notes || '').replace(/\n/g, ' ').slice(0, 60)
+        ].join(' | ');
+    }).join('\n');
+
+    return `
+تاريخ اليوم: ${typeof formatDateExact === 'function' ? formatDateExact(new Date().toISOString()) : todayStr}
+حد التأخير المعتمد: ${typeof agingDays !== 'undefined' ? agingDays : 15} يوم
+إحصائيات المخزن الحية:
+- إجمالي الطرود بالمخزن الآن: ${safeShip.length} طرد
+- إجمالي الوزن: ${totals.totalWeight.toFixed(2)} kg | إجمالي الحجم: ${totals.totalCbm.toFixed(4)} CBM
+- الرفوف المشغولة: ${occupiedShelves.length} من ${totalShelves} | الفارغة (${emptyShelves.length}): ${emptyShelves.slice(0, 25).join(', ')}
+- طرود مُدخلة اليوم: ${enteredToday} | مُسلّمة اليوم: ${deliveredToday} | إجمالي الأرشيف: ${safeArch.length}
+- الطرود المتأخرة حالياً: ${agingItems.length}
+- الطرود التي بها تناقضات بيانات: ${anomalyItems.length}
+- الطرود البحرية التي حجمها أكبر من 0.2 CBM: ${seaOver02.length}
+- صور الشحنات الفاشلة المحلية: ${safeFailed.length}
+- أكثر العملاء تأخراً: ${topAgingClients.length ? topAgingClients.join(' | ') : 'لا يوجد متأخرين'}
+
+قائمة الطرود الحالية في المخزن (${Math.min(260, safeShip.length)} من ${safeShip.length}) بالصيغة:
+الرمز | التتبع | العميل | الكود | الطابق | الوزن | الحجم | الشحن | التغليف | المدة والحالة | البضاعة | ملاحظات
+${rowsCompact || 'المخزن فارغ حالياً'}
+`.trim();
+}
+
+// محلّل محلي احتياطي ذكي يعمل فوراً إذا لم يُضف مفتاح Gemini API
+function buildLocalCopilotFallback(question) {
+    const q = String(question || '').toLowerCase();
+    const safeShip = Array.isArray(shipments) ? shipments : [];
+    const safeArch = Array.isArray(archive) ? archive : [];
+
+    // 1) رسالة تذكير للعميل
+    if (q.includes('رسالة') || q.includes('تذكير') || q.includes('واتساب') || q.includes('صغلي')) {
+        return `⚠️ *(رد سريع محلي — أضف مفتاح Gemini API في الإعدادات للتحليل الكامل)*\n\nتفضل صياغة رسالة لطيفة باللهجة العراقية:\n"السلام عليكم أستاذنا العزيز، شلونك إن شاء الله بخير 🌹\nنحب نذكّرك إن شحنتك موجودة يمنا بمخزن الوسام إكسبريس صارلها فترة، وإحنا محافظين عليها. شوكت ما يناسبك تشرفنا وتستلمها أو تدز مندوب، فقط بلغنا قبلها حتى نجهزها إلك وتكون جاهزة فوراً. تحياتنا إلك!"`;
+    }
+
+    // 2) بحري وحجم فوق رقم معين
+    if (q.includes('بحر') && (q.includes('cbm') || q.includes('حجم') || q.includes('فوق') || q.includes('اكبر') || q.includes('أكبر'))) {
+        const numMatch = q.match(/(\d+(?:\.\d+)?)/);
+        const threshold = numMatch ? parseFloat(numMatch[1]) : 0.2;
+        const found = safeShip.filter(s => String(s.shipping_type || '').includes('بحر') && Number(s.cbm || 0) > threshold);
+        if (!found.length) {
+            return `ما لقيت حالياً طرود **بحرية** حجمها أكبر من \`${threshold} CBM\` بالمخزن.`;
+        }
+        const lines = found.slice(0, 20).map(s =>
+            `• \`${s.pkg_code || s.tracking_number}\` — ${s.client_name || 'بدون اسم'} | طابق **${s.shelf_id}** | \`${Number(s.cbm || 0).toFixed(4)} CBM\` | ${Number(s.weight_kg || 0)} kg`
+        ).join('\n');
+        return `لقيت **${found.length}** طرد بحري حجمه أكبر من \`${threshold} CBM\`:\n\n${lines}${found.length > 20 ? `\n\n...و ${found.length - 20} طرد آخر.` : ''}`;
+    }
+
+    // 3) أكثر عميل متأخر
+    if (q.includes('متأخر') || q.includes('متاخر') || q.includes('أكثر عميل') || q.includes('اكثر عميل')) {
+        const aging = safeShip.filter(s => typeof isAging === 'function' && isAging(s.created_at));
+        if (!aging.length) return `الحمد لله، حالياً ماكو طرود متأخرة بالمخزن (حد التأخير: ${agingDays || 15} يوم).`;
+        const map = new Map();
+        aging.forEach(s => {
+            const k = `${s.client_name || 'بدون اسم'}${s.client_code ? ` (${s.client_code})` : ''}`;
+            map.set(k, (map.get(k) || 0) + 1);
+        });
+        const top = [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+        return `أكثر العملاء الي عدهم طرود متأخرة حالياً (المجموع ${aging.length} طرد):\n\n` +
+            top.map(([k, c], i) => `${i + 1}. **${k}** — **${c}** طرد متأخر`).join('\n');
+    }
+
+    // 4) تناقضات
+    if (q.includes('تناقض') || q.includes('صفر') || q.includes('خطأ') || q.includes('خلل')) {
+        const anom = safeShip.filter(s => typeof detectShipmentAnomalies === 'function' && detectShipmentAnomalies(s).length > 0);
+        if (!anom.length) return `ماكو أي طرود بيها تناقضات أو قياسات صفرية حالياً.`;
+        return `لقيت **${anom.length}** طرد يحتاج مراجعة بيانات:\n\n` +
+            anom.slice(0, 15).map(s => `• \`${s.pkg_code || s.tracking_number}\` (طابق **${s.shelf_id}**) — ${s.client_name || '-'}`).join('\n');
+    }
+
+    // 5) ملخص عام
+    const totals = typeof calculateUniqueTotals === 'function' ? calculateUniqueTotals(safeShip) : { totalWeight: 0, totalCbm: 0 };
+    const occ = new Set(safeShip.map(s => s.shelf_id).filter(Boolean)).size;
+    const totSh = Array.isArray(ALL_SHELVES) ? ALL_SHELVES.length : 49;
+    return `📊 **ملخص المخزن الحالي (رد محلي سريع):**\n• الطرود بالمخزن: **${safeShip.length}** طرد\n• الوزن الكلي: **${totals.totalWeight.toFixed(2)} kg** | الحجم: **${totals.totalCbm.toFixed(4)} CBM**\n• الرفوف المشغولة: **${occ}** من **${totSh}** (الفارغة: **${totSh - occ}**)\n• أرشيف المُسلّمة: **${safeArch.length}** طرد\n\n*(لتفعيل الإجابات الحرة والتحليل الذكي الكامل، أضف مفتاح Gemini API من «إعدادات النظام و AI».)*`;
+}
+
+async function askCopilotAI(questionText, userMsgId) {
+    copilotBusy = true;
+    copilotSendBtn.disabled = true;
+    copilotTypingEl?.classList.remove('hidden');
+
+    let replyContent = '';
+    let usedFallback = false;
+
+    try {
+        const warehouseCtx = buildWarehouseContextForCopilot();
+        const recentChat = copilotMessages.slice(-8).map(m =>
+            `${m.role === 'ai' ? 'المساعد' : m.sender_name}: ${String(m.content || '').slice(0, 300)}`
+        ).join('\n');
+
+        const sysPrompt = `أنت "مساعد المخزن الذكي" لنظام شركة الوسام إكسبريس (المخزن الذكي 3D) في بغداد.
+تجاوب بلطف واحترافية باللهجة العراقية المهذبة والمفهومة (أو العربية الواضحة إذا طلب المستخدم صياغة رسمية).
+اعتمد حصراً على البيانات الحية المرفقة أدناه ولا تخترع أي رقم طرد أو اسم عميل أو وزن غير موجود فيها.
+اذكر دائماً رمز الطرد (داخل \`...\`) واسم العميل والطابق والوزن/الحجم عند عرض أي نتائج.
+اجعل إجاباتك مختصرة ومرتبة بنقاط واضحة سهلة القراءة داخل نافذة محادثة صغيرة.`;
+
+        const userPrompt = `بيانات المخزن الفعلية الآن:\n${warehouseCtx}\n\nآخر رسائل المحادثة:\n${recentChat}\n\nسؤال الموظف الحالي (${currentUser?.display_name || 'موظف'}):\n${questionText}`;
+
+        replyContent = await callGeminiGeneralSafe({
+            promptText: userPrompt,
+            systemInstruction: sysPrompt,
+            jsonMode: false
+        });
+    } catch (err) {
+        usedFallback = true;
+        replyContent = buildLocalCopilotFallback(questionText);
+        if (err && err.message && err.message !== 'NO_API_KEY') {
+            replyContent += `\n\n*(ملاحظة تقنية: تعذر الاتصال بـ AI مؤقتاً — تم استخدام التحليل المحلي)*`;
+        }
+    }
+
+    const aiMsg = {
+        id: genCopilotMsgId('AI'),
+        role: 'ai',
+        sender_name: 'مساعد المخزن الذكي',
+        sender_username: 'ai-copilot',
+        sender_role: 'نظام',
+        content: replyContent,
+        reply_to_id: userMsgId,
+        metadata: { fallback: usedFallback },
+        created_at: new Date().toISOString()
+    };
+
+    copilotTypingEl?.classList.add('hidden');
+    copilotBusy = false;
+    copilotSendBtn.disabled = false;
+
+    await persistCopilotMessage(aiMsg);
+    logAudit('مساعد AI', {
+        source: 'مساعد المخزن الذكي',
+        details: `سؤال للمساعد الذكي: "${String(questionText).slice(0, 120)}"`,
+        extra: { used_fallback: usedFallback }
+    });
+}
+
+async function sendCopilotMessage(rawText) {
+    if (!hasPerm('use_ai_copilot')) {
+        showToast('ليس لديك صلاحية استخدام مساعد المخزن الذكي', 'error');
+        return;
+    }
+    const text = String(rawText || '').trim();
+    if (!text || copilotBusy) return;
+
+    const userMsg = {
+        id: genCopilotMsgId('USR'),
+        role: 'user',
+        sender_name: currentUser?.display_name || 'موظف',
+        sender_username: currentUser?.username || '',
+        sender_role: currentUser?.is_admin ? 'مدير' : 'موظف',
+        content: text,
+        reply_to_id: null,
+        metadata: {},
+        created_at: new Date().toISOString()
+    };
+
+    if (copilotInput) {
+        copilotInput.value = '';
+        copilotInput.style.height = 'auto';
+    }
+
+    await persistCopilotMessage(userMsg);
+
+    if (copilotAskAiCb?.checked) {
+        await askCopilotAI(text, userMsg.id);
+    }
+}
+
+function toggleCopilotPanel(forceOpen = null) {
+    if (!hasPerm('use_ai_copilot')) {
+        showToast('ليس لديك صلاحية استخدام مساعد المخزن الذكي', 'error');
+        return;
+    }
+    const shouldOpen = forceOpen !== null ? forceOpen : copilotPanel.classList.contains('hidden');
+    copilotPanel.classList.toggle('hidden', !shouldOpen);
+    if (shouldOpen) {
+        copilotUnreadCount = 0;
+        updateCopilotUnreadBadges();
+        fetchCopilotMessages();
+        setTimeout(() => copilotInput?.focus(), 100);
+    }
+}
+
+copilotFab?.addEventListener('click', () => toggleCopilotPanel());
+copilotSidebarBtn?.addEventListener('click', () => toggleCopilotPanel(true));
+document.getElementById('close-copilot-btn')?.addEventListener('click', () => toggleCopilotPanel(false));
+document.getElementById('copilot-expand-btn')?.addEventListener('click', () => copilotPanel?.classList.toggle('expanded'));
+document.getElementById('copilot-refresh-btn')?.addEventListener('click', () => fetchCopilotMessages());
+
+copilotClearBtn?.addEventListener('click', async () => {
+    if (!currentUser?.is_admin) return;
+    const ok = await openCustomDialog({
+        title: 'مسح محادثة المساعد المشتركة',
+        message: 'سيتم مسح جميع رسائل محادثة مساعد المخزن الذكي عند كل الموظفين. هل أنت متأكد؟',
+        type: 'danger',
+        confirmText: 'نعم، مسح الكل',
+        cancelText: 'إلغاء'
+    });
+    if (!ok) return;
+
+    if (copilotTableReady) {
+        await supabaseClient.from('copilot_messages').delete().neq('id', '');
+    }
+    copilotMessages = [];
+    saveCopilotFallbackLocal();
+    renderCopilotMessages();
+    if (copilotChannel) {
+        copilotChannel.send({ type: 'broadcast', event: 'clear_all', payload: {} }).catch(() => {});
+    }
+    logAudit('مساعد AI', { source: 'مساعد المخزن الذكي', details: 'مسح كامل سجل محادثة المساعد الذكي بواسطة المدير' });
+    showToast('تم مسح المحادثة بنجاح', 'success');
+});
+
+copilotForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    sendCopilotMessage(copilotInput?.value || '');
+});
+
+copilotInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendCopilotMessage(copilotInput.value);
+    }
+});
+
+copilotInput?.addEventListener('input', () => {
+    copilotInput.style.height = 'auto';
+    copilotInput.style.height = Math.min(110, copilotInput.scrollHeight) + 'px';
+});
+
+document.getElementById('copilot-quick-chips')?.addEventListener('click', (e) => {
+    const chip = e.target.closest('.cp-chip[data-cp-prompt]');
+    if (!chip) return;
+    if (copilotAskAiCb) copilotAskAiCb.checked = true;
+    sendCopilotMessage(chip.dataset.cpPrompt);
+});
+
+copilotMessagesEl?.addEventListener('click', async (e) => {
+    const copyBtn = e.target.closest('button[data-cp-copy]');
+    if (!copyBtn) return;
+    const msg = copilotMessages.find(m => m.id === copyBtn.dataset.cpCopy);
+    if (!msg) return;
+    const ok = typeof copyTextReliable === 'function'
+        ? await copyTextReliable(msg.content)
+        : await navigator.clipboard.writeText(msg.content).then(() => true).catch(() => false);
+    if (ok) showToast('تم نسخ إجابة المساعد الذكي!', 'success');
+});
+
+// ------------------------------------------
+// 4. فحص حالة الكرتون تلقائياً بالرؤية الذكية (Auto Damage Check)
+// ------------------------------------------
+const DAMAGE_STATUS_STYLE = {
+    'سليم': { cls: 'intact', icon: '✅', noteCat: 'general' },
+    'تلف بسيط': { cls: 'minor', icon: '⚠️', noteCat: 'damage' },
+    'مطعوج أو مفتوح': { cls: 'severe', icon: '🚨', noteCat: 'damage' },
+    'علامة بلل': { cls: 'wet', icon: '💧', noteCat: 'damage' }
+};
+
+let pendingManualDamageNote = null;
+let pendingEditDamageNote = null;
+let lastManualPhotoFile = null;
+let lastEditPhotoFile = null;
+
+function buildDamageCaseNoteObj(assessment, sourceLabel) {
+    const st = DAMAGE_STATUS_STYLE[assessment.status] || DAMAGE_STATUS_STYLE['تلف بسيط'];
+    const textLines = [
+        `🛡️ [فحص حالة الكرتون التلقائي - AI | ${sourceLabel}]`,
+        `• التصنيف: ${st.icon} ${assessment.status}`,
+        `• مستوى الثقة: ${assessment.confidence || 'متوسط'}`,
+        `• الوصف البصري: ${assessment.details || 'تم فحص صورة الطرد.'}`,
+        ...(assessment.recommended_action ? [`• التوصية: ${assessment.recommended_action}`] : [])
+    ];
+    return {
+        id: 'N-DMG-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5).toUpperCase(),
+        category: st.noteCat,
+        text: textLines.join('\n'),
+        author: currentUser?.display_name || 'النظام',
+        username: currentUser?.username || '',
+        created_at: new Date().toISOString(),
+        meta_tag: 'ai_damage_check',
+        damage_status: assessment.status
+    };
+}
+
+function renderDamageResultBox(boxEl, state, assessment = null, errorMsg = '') {
+    if (!boxEl) return;
+    boxEl.classList.remove('hidden', 'loading', 'intact', 'minor', 'severe', 'wet');
+
+    if (state === 'loading') {
+        boxEl.classList.add('loading');
+        boxEl.innerHTML = '🤖 جاري فحص حالة الكرتون بالرؤية الذكية...';
+        return;
+    }
+    if (state === 'error') {
+        boxEl.classList.add('minor');
+        boxEl.innerHTML = `⚠️ تعذر الفحص التلقائي: ${escHtml(errorMsg || 'تأكد من ضبط مفتاح Gemini API في الإعدادات.')}`;
+        return;
+    }
+    if (!assessment) {
+        boxEl.classList.add('hidden');
+        return;
+    }
+    const st = DAMAGE_STATUS_STYLE[assessment.status] || DAMAGE_STATUS_STYLE['تلف بسيط'];
+    boxEl.classList.add(st.cls);
+    boxEl.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+            <strong>${st.icon} نتيجة الفحص: ${escHtml(assessment.status)}</strong>
+            <span class="damage-badge-pill ${st.cls}">ثقة: ${escHtml(assessment.confidence || 'متوسط')}</span>
+        </div>
+        <div>${escHtml(assessment.details || '')}</div>
+        ${assessment.recommended_action ? `<small><strong>التوصية:</strong> ${escHtml(assessment.recommended_action)}</small>` : ''}
+        <small style="opacity:0.85;">✓ سيتم توثيق هذا التقييم تلقائياً في سجل الملاحظات المتسلسل.</small>
+    `;
+}
+
+async function analyzeCartonDamageAI(imageDataUrl) {
+    const prompt = `افحص صورة الطرد/الكرتون/الكيس الظاهر بعناية وحدد حالته الخارجية فقط.
+صنّف الحالة إلى واحدة فقط من هذه الخيارات الأربع بالضبط:
+1. "سليم" (لا يوجد تلف أو بلل أو طعج واضح)
+2. "تلف بسيط" (خدش، شق خفيف، أو انبعاج بسيط في زاوية دون انكشاف المحتوى)
+3. "مطعوج أو مفتوح" (انبعاج قوي، كرتون مكسور/ممزق، أو شريط لاصق مفتوح)
+4. "علامة بلل" (بقع ماء أو رطوبة أو آثار سوائل على التغليف)
+
+أجب بصيغة JSON فقط بهذا الشكل:
+{
+  "status": "سليم | تلف بسيط | مطعوج أو مفتوح | علامة بلل",
+  "confidence": "مرتفع | متوسط | منخفض",
+  "details": "وصف دقيق ومختصر بالعربية لما يظهر في الصورة (سطر أو سطرين)",
+  "recommended_action": "توصية عملية مختصرة بالعربية (مثل: يُنصح بالفتح أمام العميل عند التسليم أو التخزين بمكان جاف)"
+}`;
+
+    const raw = await callGeminiGeneralSafe({
+        promptText: prompt,
+        imageDataUrl,
+        jsonMode: true
+    });
+
+    const jsonMatch = raw.match(/\{[\s\S]*\}/);
+    const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : raw);
+    const allowed = ['سليم', 'تلف بسيط', 'مطعوج أو مفتوح', 'علامة بلل'];
+    const normalizedStatus = allowed.includes(parsed.status)
+        ? parsed.status
+        : (String(parsed.status || '').includes('بلل') ? 'علامة بلل'
+            : (String(parsed.status || '').includes('مطعوج') || String(parsed.status || '').includes('مفتوح')) ? 'مطعوج أو مفتوح'
+            : String(parsed.status || '').includes('بسيط') ? 'تلف بسيط' : 'سليم');
+
+    return {
+        status: normalizedStatus,
+        confidence: parsed.confidence || 'متوسط',
+        details: String(parsed.details || 'تم الفحص البصري للصورة.').trim(),
+        recommended_action: String(parsed.recommended_action || '').trim()
+    };
+}
+
+async function appendDamageNoteToShipment(shipId, noteObj) {
+    const item = shipments.find(s => s.id === shipId) || archive.find(a => a.id === shipId);
+    if (!item || !noteObj) return false;
+
+    const updatedNotes = [...(Array.isArray(item.case_notes) ? item.case_notes : []), noteObj];
+    const { error } = await supabaseClient
+        .from('shipments')
+        .update({ case_notes: updatedNotes })
+        .eq('id', shipId);
+
+    if (error) {
+        console.warn('Could not save damage note to case_notes:', error.message);
+        return false;
+    }
+
+    item.case_notes = updatedNotes;
+    await logAudit('فحص تلف', {
+        tracking_number: item.tracking_number,
+        pkg_code: item.pkg_code,
+        client_name: item.client_name,
+        client_code: item.client_code,
+        to_shelf: item.shelf_id,
+        source: 'فحص حالة الكرتون التلقائي (AI)',
+        details: `تصنيف حالة الكرتون: ${noteObj.damage_status} — ${noteObj.text.replace(/\n/g, ' | ')}`,
+        extra: { damage_status: noteObj.damage_status, note_id: noteObj.id }
+    });
+    return true;
+}
+
+// ربط نموذج الإضافة اليدوية (#m-photo-input)
+async function runManualDamageCheck(file) {
+    const box = document.getElementById('m-damage-check-result');
+    renderDamageResultBox(box, 'loading');
+    try {
+        const dataUrl = await compressFileForVisionSafe(file, 960, 0.78);
+        const assessment = await analyzeCartonDamageAI(dataUrl);
+        pendingManualDamageNote = buildDamageCaseNoteObj(assessment, 'عند الإدخال');
+        renderDamageResultBox(box, 'ok', assessment);
+        showToast(`🛡️ نتيجة فحص الكرتون: ${assessment.status}`, assessment.status === 'سليم' ? 'success' : 'warning');
+    } catch (err) {
+        pendingManualDamageNote = null;
+        renderDamageResultBox(box, 'error', null, err.message === 'NO_API_KEY' ? 'أضف مفتاح Gemini API من الإعدادات لتفعيل الفحص التلقائي.' : err.message);
+    }
+}
+
+document.getElementById('m-photo-input')?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0] || null;
+    lastManualPhotoFile = file;
+    pendingManualDamageNote = null;
+    const runBtn = document.getElementById('m-damage-check-btn');
+    const resBox = document.getElementById('m-damage-check-result');
+    runBtn?.classList.toggle('hidden', !file);
+    if (!file) {
+        resBox?.classList.add('hidden');
+        return;
+    }
+    if (document.getElementById('m-damage-check-toggle')?.checked) {
+        runManualDamageCheck(file);
+    }
+});
+
+document.getElementById('m-damage-check-btn')?.addEventListener('click', () => {
+    if (lastManualPhotoFile) runManualDamageCheck(lastManualPhotoFile);
+});
+
+// حقن ملاحظة فحص الكرتون تلقائياً داخل سجل الملاحظات عند حفظ الشحنة الجديدة
+const _prevSaveForDamage22 = saveShipmentToDB;
+saveShipmentToDB = async function(record) {
+    const pendingNote = pendingManualDamageNote;
+    if (pendingNote && record && typeof record === 'object') {
+        record.case_notes = [...(Array.isArray(record.case_notes) ? record.case_notes : []), pendingNote];
+    }
+    const res = await _prevSaveForDamage22(record);
+    if (res?.ok && pendingNote) {
+        pendingManualDamageNote = null;
+        lastManualPhotoFile = null;
+        document.getElementById('m-damage-check-result')?.classList.add('hidden');
+        document.getElementById('m-damage-check-btn')?.classList.add('hidden');
+        await logAudit('فحص تلف', {
+            tracking_number: record.tracking_number,
+            pkg_code: record.pkg_code,
+            client_name: record.client_name,
+            client_code: record.client_code,
+            to_shelf: record.shelf_id,
+            source: 'فحص حالة الكرتون التلقائي (عند الإدخال)',
+            details: `توثيق حالة الكرتون: ${pendingNote.damage_status} في سجل الملاحظات المتسلسل`,
+            extra: { damage_status: pendingNote.damage_status, note_id: pendingNote.id }
+        });
+    }
+    return res;
+};
+
+// ربط نافذة تعديل الشحنة (#edit-photo-input)
+async function runEditDamageCheck(file) {
+    const box = document.getElementById('edit-damage-check-result');
+    renderDamageResultBox(box, 'loading');
+    try {
+        const dataUrl = await compressFileForVisionSafe(file, 960, 0.78);
+        const assessment = await analyzeCartonDamageAI(dataUrl);
+        pendingEditDamageNote = buildDamageCaseNoteObj(assessment, 'عند التعديل');
+        renderDamageResultBox(box, 'ok', assessment);
+        showToast(`🛡️ نتيجة فحص الكرتون: ${assessment.status}`, assessment.status === 'سليم' ? 'success' : 'warning');
+    } catch (err) {
+        pendingEditDamageNote = null;
+        renderDamageResultBox(box, 'error', null, err.message === 'NO_API_KEY' ? 'أضف مفتاح Gemini API من الإعدادات لتفعيل الفحص التلقائي.' : err.message);
+    }
+}
+
+document.getElementById('edit-photo-input')?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0] || null;
+    lastEditPhotoFile = file;
+    pendingEditDamageNote = null;
+    const runBtn = document.getElementById('edit-damage-check-btn');
+    const resBox = document.getElementById('edit-damage-check-result');
+    runBtn?.classList.toggle('hidden', !file);
+    if (!file) {
+        resBox?.classList.add('hidden');
+        return;
+    }
+    if (document.getElementById('edit-damage-check-toggle')?.checked) {
+        runEditDamageCheck(file);
+    }
+});
+
+document.getElementById('edit-damage-check-btn')?.addEventListener('click', () => {
+    if (lastEditPhotoFile) runEditDamageCheck(lastEditPhotoFile);
+});
+
+document.getElementById('edit-shipment-form')?.addEventListener('submit', () => {
+    const shipId = document.getElementById('edit-id')?.value;
+    const noteToSave = pendingEditDamageNote;
+    if (shipId && noteToSave) {
+        pendingEditDamageNote = null;
+        lastEditPhotoFile = null;
+        setTimeout(async () => {
+            await appendDamageNoteToShipment(shipId, noteToSave);
+            await fetchAllData();
+        }, 650);
+    }
+});
+
+const _prevOpenEdit22 = openEditShipmentModal;
+openEditShipmentModal = function(item) {
+    pendingEditDamageNote = null;
+    lastEditPhotoFile = null;
+    document.getElementById('edit-damage-check-result')?.classList.add('hidden');
+    document.getElementById('edit-damage-check-btn')?.classList.add('hidden');
+    _prevOpenEdit22(item);
+};
+
+// زر فحص حالة الكرتون مباشرة داخل «التفاصيل الدقيقة» للصور المرفقة مسبقاً
+const _prevOpenForensic22 = openShipmentForensic;
+openShipmentForensic = function(shipId, opts = {}) {
+    _prevOpenForensic22(shipId, opts);
+    const item = shipments.find(s => s.id === shipId) || archive.find(a => a.id === shipId);
+    if (!item || !item.photo_url) return;
+
+    const photoImg = forensicBody?.querySelector('img[data-zoom-photo]');
+    const secTitle = photoImg?.closest('.forensic-section')?.querySelector('.forensic-section-title');
+    if (secTitle && !secTitle.querySelector('[data-run-damage-check]')) {
+        const lastDmg = Array.isArray(item.case_notes)
+            ? [...item.case_notes].reverse().find(n => n.meta_tag === 'ai_damage_check')
+            : null;
+        const wrap = document.createElement('div');
+        wrap.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;';
+        if (lastDmg) {
+            const st = DAMAGE_STATUS_STYLE[lastDmg.damage_status] || DAMAGE_STATUS_STYLE['تلف بسيط'];
+            const pill = document.createElement('span');
+            pill.className = `damage-badge-pill ${st.cls}`;
+            pill.textContent = `${st.icon} آخر فحص: ${lastDmg.damage_status}`;
+            wrap.appendChild(pill);
+        }
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn-damage-run';
+        btn.dataset.runDamageCheck = shipId;
+        btn.textContent = '🛡️ فحص حالة الكرتون (AI)';
+        wrap.appendChild(btn);
+        secTitle.appendChild(wrap);
+    }
+};
+
+forensicBody?.addEventListener('click', async (e) => {
+    const btn = e.target.closest('button[data-run-damage-check]');
+    if (!btn) return;
+    const shipId = btn.dataset.runDamageCheck;
+    const item = shipments.find(s => s.id === shipId) || archive.find(a => a.id === shipId);
+    if (!item || !item.photo_url) return;
+
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '⏳ جاري الفحص...';
+    try {
+        const assessment = await analyzeCartonDamageAI(item.photo_url);
+        const noteObj = buildDamageCaseNoteObj(assessment, 'من التفاصيل الدقيقة');
+        const saved = await appendDamageNoteToShipment(shipId, noteObj);
+        showToast(
+            saved
+                ? `🛡️ نتيجة الفحص: ${assessment.status} — تم التوثيق في سجل الملاحظات!`
+                : `🛡️ نتيجة الفحص: ${assessment.status}`,
+            assessment.status === 'سليم' ? 'success' : 'warning'
+        );
+        await fetchAllData();
+        openShipmentForensic(shipId, { keepStack: true });
+    } catch (err) {
+        btn.disabled = false;
+        btn.textContent = origText;
+        showToast(err.message === 'NO_API_KEY' ? 'أضف مفتاح Gemini API في الإعدادات أولاً' : `تعذر الفحص: ${err.message}`, 'error');
+    }
+});
+
+// إغلاق نافذة المساعد بزر Esc إذا لم تكن هناك نافذة أعلى منها مفتوحة
+window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !copilotPanel || copilotPanel.classList.contains('hidden')) return;
+    if (typeof dialogModal !== 'undefined' && !dialogModal.classList.contains('hidden')) return;
+    if (typeof photoViewerModal !== 'undefined' && !photoViewerModal.classList.contains('hidden')) return;
+    if (typeof forensicModal !== 'undefined' && !forensicModal.classList.contains('hidden')) return;
+    if (typeof emergencyModal !== 'undefined' && !emergencyModal.classList.contains('hidden')) return;
+    toggleCopilotPanel(false);
+});
+
+// التهيئة الآمنة عند بدء النظام
+(function bootCopilotWhenReady(attempt = 0) {
+    if (typeof currentUser !== 'undefined' && currentUser) {
+        applyCopilotPermissionUI();
+        setupCopilotRealtime();
+        if (hasPerm('use_ai_copilot')) fetchCopilotMessages();
+    } else if (attempt < 40) {
+        setTimeout(() => bootCopilotWhenReady(attempt + 1), 350);
+    }
+})();
+// ==========================================
+// 22-B. ترقية مساعد المخزن الذكي إلى AI حقيقي مخصص حصراً للمخزن
+//       (عربي + عراقي + إنكليزي + أي لغة | اكتشاف شامل للمفتاح والموديلات | ذاكرة محادثة)
+// ==========================================
+let cp22b_cachedModel = '';
+let cp22b_lastKeyHash = '';
+let cp22b_lastFailedQuestion = '';
+
+function cp22b_simpleHash(str) {
+    let h = 0;
+    const s = String(str || '');
+    for (let i = 0; i < s.length; i++) {
+        h = ((h << 5) - h) + s.charCodeAt(i);
+        h |= 0;
+    }
+    return String(h);
+}
+
+// فحص شامل لجميع الأماكن المحتملة لوجود مفتاح Gemini API
+getGeminiApiKeySafe = function() {
+    const keyRegex = /AIza[0-9A-Za-z\-_]{25,}/;
+
+    // 1. حقل الإدخال داخل نافذة الإعدادات
+    const inputVal = document.getElementById('api-key-input')?.value?.trim() || '';
+    const mInput = inputVal.match(keyRegex);
+    if (mInput) return mInput[0];
+
+    // 2. المتغيرات العامة أو متغيرات الملف الأصلية (إن وُجدت)
+    const probeGetters = [
+        () => (typeof geminiApiKey !== 'undefined' ? geminiApiKey : ''),
+        () => (typeof GEMINI_API_KEY !== 'undefined' ? GEMINI_API_KEY : ''),
+        () => (typeof geminiKey !== 'undefined' ? geminiKey : ''),
+        () => (typeof apiKey !== 'undefined' ? apiKey : ''),
+        () => (typeof API_KEY !== 'undefined' ? API_KEY : ''),
+        () => (typeof settings !== 'undefined' ? (settings?.gemini_api_key || settings?.apiKey || '') : ''),
+        () => (typeof appSettings !== 'undefined' ? (appSettings?.gemini_api_key || appSettings?.apiKey || '') : '')
+    ];
+    for (const fn of probeGetters) {
+        try {
+            const raw = String(fn() || '');
+            const m = raw.match(keyRegex);
+            if (m) return m[0];
+        } catch (_) {}
+    }
+
+    // 3. مسح كامل localStorage و sessionStorage (يدعم القيم النصية وكائنات JSON)
+    for (const store of [localStorage, sessionStorage]) {
+        try {
+            for (let i = 0; i < store.length; i++) {
+                const k = store.key(i);
+                const val = String(store.getItem(k) || '');
+                const m = val.match(keyRegex);
+                if (m) return m[0];
+            }
+        } catch (_) {}
+    }
+
+    return '';
+};
+
+// حفظ احتياطي وتحديث مؤشر الاتصال فوراً عند حفظ الإعدادات
+document.getElementById('save-settings-btn')?.addEventListener('click', () => {
+    const val = document.getElementById('api-key-input')?.value?.trim() || '';
+    if (/AIza[0-9A-Za-z\-_]{25,}/.test(val)) {
+        try { localStorage.setItem('wh_gemini_api_key', val); } catch (_) {}
+        cp22b_cachedModel = '';
+    }
+    setTimeout(cp22b_updateStatusUI, 120);
+}, true);
+
+function cp22b_updateStatusUI() {
+    const sub = document.getElementById('copilot-subtitle');
+    if (!sub) return;
+    const key = getGeminiApiKeySafe();
+    if (key) {
+        sub.textContent = '🟢 AI حقيقي متصل — يجيب بالعربي والعراقي والإنكليزي وأي لغة';
+        sub.style.color = '#bbf7d0';
+    } else {
+        sub.textContent = '🔴 لا يوجد مفتاح Gemini API محفوظ على هذا الرابط — أضفه من الإعدادات';
+        sub.style.color = '#fecaca';
+    }
+}
+
+// جلب قائمة موديلات Gemini المتاحة فعلياً لهذا المفتاح تلقائياً
+async function cp22b_discoverModels(key) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    try {
+        const res = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`,
+            { signal: ctrl.signal }
+        );
+        clearTimeout(timer);
+        if (!res.ok) return [];
+        const data = await res.json();
+        const models = (data?.models || [])
+            .filter(m =>
+                Array.isArray(m.supportedGenerationMethods) &&
+                m.supportedGenerationMethods.includes('generateContent') &&
+                /gemini/i.test(m.name || '') &&
+                !/(embedding|imagen|tts|audio|aqa|veo|learnlm|robotics|computer-use)/i.test(m.name || '')
+            )
+            .map(m => String(m.name).replace(/^models\//, ''));
+
+        const scoreModel = (name) => {
+            let s = 0;
+            if (/flash/i.test(name)) s += 50;
+            if (/lite/i.test(name)) s -= 5;
+            if (/3\.|3-/.test(name)) s += 30;
+            else if (/2\.5/.test(name)) s += 25;
+            else if (/2\.0/.test(name)) s += 15;
+            else if (/1\.5/.test(name)) s += 5;
+            if (/preview|exp/i.test(name)) s -= 8;
+            return s;
+        };
+
+        return [...new Set(models)].sort((a, b) => scoreModel(b) - scoreModel(a)).slice(0, 6);
+    } catch (_) {
+        clearTimeout(timer);
+        return [];
+    }
+}
+
+// محرك اتصال موحّد مع Gemini يدعم المحادثة متعددة الأدوار، الصور، والمهلة الزمنية
+callGeminiGeneralSafe = async function({
+    promptText = '',
+    imageDataUrl = null,
+    systemInstruction = '',
+    jsonMode = false,
+    contentsHistory = null
+}) {
+    const key = getGeminiApiKeySafe();
+    if (!key) throw new Error('NO_API_KEY');
+
+    const keyHash = cp22b_simpleHash(key);
+    if (keyHash !== cp22b_lastKeyHash) {
+        cp22b_cachedModel = '';
+        cp22b_lastKeyHash = keyHash;
+    }
+
+    let contents = [];
+    if (Array.isArray(contentsHistory) && contentsHistory.length) {
+        contents = contentsHistory;
+    } else {
+        const parts = [];
+        if (promptText) parts.push({ text: promptText });
+        if (imageDataUrl && String(imageDataUrl).startsWith('data:')) {
+            const commaIdx = imageDataUrl.indexOf(',');
+            if (commaIdx !== -1) {
+                const header = imageDataUrl.slice(0, commaIdx);
+                const base64 = imageDataUrl.slice(commaIdx + 1);
+                const mimeMatch = header.match(/data:([^;]+);/);
+                parts.push({
+                    inlineData: { mimeType: mimeMatch ? mimeMatch[1] : 'image/jpeg', data: base64 }
+                });
+            }
+        }
+        contents = [{ role: 'user', parts }];
+    }
+
+    const body = {
+        contents,
+        generationConfig: {
+            temperature: jsonMode ? 0.15 : 0.35,
+            maxOutputTokens: jsonMode ? 1200 : 2048
+        }
+    };
+    if (systemInstruction) {
+        body.systemInstruction = { parts: [{ text: systemInstruction }] };
+    }
+    if (jsonMode) {
+        body.generationConfig.responseMimeType = 'application/json';
+    }
+
+    const tryModels = async (modelList) => {
+        let lastErr = null;
+        for (const model of modelList) {
+            if (!model) continue;
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 25000);
+            try {
+                const res = await fetch(
+                    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
+                    {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(body),
+                        signal: ctrl.signal
+                    }
+                );
+                clearTimeout(timer);
+                const data = await res.json().catch(() => ({}));
+
+                if (!res.ok) {
+                    const errMsg = String(data?.error?.message || `HTTP ${res.status}`);
+                    const errStatus = String(data?.error?.status || '');
+                    // إيقاف المحاولة فوراً إذا كان الخطأ من المفتاح نفسه أو الحصة
+                    if (res.status === 401 || res.status === 403 || /API_KEY_INVALID|API key not valid/i.test(errMsg + errStatus)) {
+                        const e = new Error('INVALID_KEY: مفتاح Gemini API غير صالح أو تم إلغاؤه.');
+                        e.fatal = true;
+                        throw e;
+                    }
+                    if (res.status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(errMsg + errStatus)) {
+                        const e = new Error('QUOTA_EXCEEDED: تم تجاوز حد الطلبات المؤقت لمفتاح Gemini API، انتظر دقيقة وجرّب مجدداً.');
+                        e.fatal = true;
+                        throw e;
+                    }
+                    lastErr = new Error(`${model}: ${errMsg}`);
+                    continue;
+                }
+
+                const cand = data?.candidates?.[0];
+                const outText = cand?.content?.parts?.map(p => p.text || '').join('').trim();
+                if (outText) {
+                    cp22b_cachedModel = model;
+                    return outText;
+                }
+                if (cand?.finishReason) {
+                    lastErr = new Error(`توقف الرد (${cand.finishReason})`);
+                }
+            } catch (err) {
+                clearTimeout(timer);
+                if (err?.fatal) throw err;
+                lastErr = err?.name === 'AbortError'
+                    ? new Error('انتهت مهلة انتظار رد الذكاء الاصطناعي (25 ثانية).')
+                    : err;
+            }
+        }
+        throw lastErr || new Error('NO_WORKING_MODEL');
+    };
+
+    const initialCandidates = [...new Set([
+        cp22b_cachedModel,
+        'gemini-2.5-flash',
+        'gemini-2.0-flash',
+        'gemini-1.5-flash'
+    ].filter(Boolean))];
+
+    try {
+        return await tryModels(initialCandidates);
+    } catch (firstErr) {
+        if (firstErr?.fatal) throw firstErr;
+        // اكتشاف تلقائي لأحدث الموديلات المتاحة على هذا المفتاح
+        const discovered = await cp22b_discoverModels(key);
+        const remaining = discovered.filter(m => !initialCandidates.includes(m));
+        if (!remaining.length) throw firstErr;
+        return await tryModels(remaining);
+    }
+};
+
+// تنسيق أفضل لرسائل الذكاء الاصطناعي (عريض، مائل، كود، نقاط)
+formatCopilotRichText = function(raw) {
+    let s = escHtml(String(raw || ''));
+    s = s.replace(/^(\s*)[*-]\s+/gm, '$1• ');
+    s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/`([^`\n]+)`/g, '<code dir="ltr">$1</code>');
+    s = s.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+    return s;
+};
+
+// استخراج كلمات مفتاحية مفيدة من سؤال المستخدم للبحث في الأرشيف وسجل الحركات
+function cp22b_extractKeywords(q) {
+    const stop = new Set([
+        'شنو', 'شلون', 'شكد', 'منو', 'وين', 'يمتى', 'ليش', 'اكو', 'ماكو', 'عندنا', 'عندي', 'لدي',
+        'ماذا', 'توجد', 'يوجد', 'كم', 'ماهي', 'ماهو', 'ممكن', 'اريد', 'اعطني', 'انطيني', 'صغلي',
+        'كل', 'جميع', 'في', 'من', 'على', 'الى', 'إلى', 'عن', 'هذا', 'هذه', 'الي', 'اللي',
+        'شحنة', 'شحنات', 'طرد', 'طرود', 'عميل', 'زبون', 'المخزن', 'مخزن', 'المستودع', 'الرف', 'رفوف',
+        'what', 'which', 'where', 'when', 'who', 'how', 'show', 'give', 'list', 'find', 'the', 'and',
+        'for', 'are', 'with', 'all', 'my', 'our', 'have', 'has', 'shipment', 'shipments', 'package',
+        'packages', 'parcel', 'client', 'warehouse', 'shelf', 'shelves', 'please', 'about', 'from'
+    ]);
+    return String(q || '')
+        .replace(/[؟?!.,،:؛()"'«»]/g, ' ')
+        .split(/\s+/)
+        .map(t => t.trim().toLowerCase())
+        .filter(t => t.length >= 2 && !stop.has(t))
+        .slice(0, 8);
+}
+
+function cp22b_shelfLevel(shelfId) {
+    const m = String(shelfId || '').match(/(\d+)\s*$/);
+    return m ? parseInt(m[1], 10) : 0;
+}
+
+// بناء لقطة شاملة ودقيقة لكل بيانات المخزن الفعلية وقت السؤال
+buildWarehouseContextForCopilot = function(questionText = '') {
+    const safeShip = Array.isArray(shipments) ? shipments : [];
+    const safeArch = Array.isArray(archive) ? archive : [];
+    const safeAudit = Array.isArray(auditLogs) ? auditLogs : [];
+    const safeFailed = Array.isArray(failedQueue) ? failedQueue : [];
+
+    const totals = typeof calculateUniqueTotals === 'function'
+        ? calculateUniqueTotals(safeShip)
+        : { uniqueCount: safeShip.length, totalWeight: 0, totalCbm: 0 };
+    const archTotals = typeof calculateUniqueTotals === 'function'
+        ? calculateUniqueTotals(safeArch)
+        : { uniqueCount: safeArch.length, totalWeight: 0, totalCbm: 0 };
+
+    const allShelves = Array.isArray(ALL_SHELVES) ? ALL_SHELVES : [];
+    const occupiedShelves = [...new Set(safeShip.map(s => s.shelf_id).filter(Boolean))];
+    const emptyShelves = allShelves.filter(sh => !occupiedShelves.includes(sh));
+
+    const daysInWh = (iso) => iso ? Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 86400000)) : 0;
+    const isOld = (s) => typeof isAging === 'function' && isAging(s.created_at);
+    const fmtRow = (s, isArch = false) => {
+        const room = (typeof shelfRegistry !== 'undefined' && shelfRegistry.get(s.shelf_id)?.room) || '';
+        const anomList = (!isArch && typeof detectShipmentAnomalies === 'function') ? detectShipmentAnomalies(s) : [];
+        const flags = [
+            !isArch && isOld(s) ? 'متأخر' : '',
+            anomList.length ? `تناقض(${anomList.map(a => a.title).join(';')})` : '',
+            s.packaging_type === 'راجع' || String(s.notes || '').includes('راجع') ? 'راجع' : '',
+            String(s.tracking_number || '').startsWith('UNKNOWN-') ? 'غيرمعلوم' : ''
+        ].filter(Boolean).join(',');
+        return [
+            s.pkg_code || s.tracking_number || '-',
+            s.tracking_number || '-',
+            s.client_name || '-',
+            s.client_code || '-',
+            `${s.shelf_id || '-'}${room ? `(${room})` : ''}`,
+            `${Number(s.weight_kg || 0).toFixed(2)}kg`,
+            `${Number(s.cbm || 0).toFixed(4)}CBM`,
+            s.pkg_sequence || '1/1',
+            s.shipping_type || '-',
+            s.packaging_type || '-',
+            s.goods_type || '-',
+            isArch ? `سُلّم:${String(s.delivered_at || '').slice(0, 10)}` : `${daysInWh(s.created_at)}يوم`,
+            flags || 'عادي',
+            String(s.notes || '').replace(/\s+/g, ' ').slice(0, 70)
+        ].join(' | ');
+    };
+
+    // تصنيفات سريعة دقيقة لمنع أخطاء الترتيب والعدّ
+    const topHeavy = [...safeShip].sort((a, b) => Number(b.weight_kg || 0) - Number(a.weight_kg || 0)).slice(0, 10);
+    const topCbm = [...safeShip].sort((a, b) => Number(b.cbm || 0) - Number(a.cbm || 0)).slice(0, 10);
+    const topOldest = [...safeShip].sort((a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()).slice(0, 10);
+    const highLevelItems = safeShip.filter(s => cp22b_shelfLevel(s.shelf_id) >= 3);
+    const agingItems = safeShip.filter(isOld);
+    const anomalyItems = typeof detectShipmentAnomalies === 'function'
+        ? safeShip.filter(s => detectShipmentAnomalies(s).length > 0)
+        : [];
+    const returnedItems = safeShip.filter(s => s.packaging_type === 'راجع' || String(s.notes || '').includes('راجع'));
+    const unknownItems = safeShip.filter(s => String(s.tracking_number || '').startsWith('UNKNOWN-') || String(s.notes || '').includes('غير معلوم'));
+
+    // الشحنات المجزّأة / الناقصة
+    const byTrk = new Map();
+    safeShip.forEach(s => {
+        const k = String(s.tracking_number || '').trim().toUpperCase();
+        if (!k) return;
+        if (!byTrk.has(k)) byTrk.set(k, []);
+        byTrk.get(k).push(s);
+    });
+    const partialLines = [];
+    byTrk.forEach((arr, trk) => {
+        const expected = Math.max(...arr.map(x => Number(x.pkg_total || 1)));
+        if (expected > 1 && arr.length < expected) {
+            partialLines.push(`${trk} (${arr[0].client_name || '-'}): موجود ${arr.length} من ${expected} على الرفوف [${[...new Set(arr.map(x => x.shelf_id))].join(',')}]`);
+        }
+    });
+
+    // ملخص العملاء النشطين (أعلى 25)
+    const cMap = new Map();
+    safeShip.forEach(s => {
+        const k = `${s.client_name || 'بدون اسم'} (${s.client_code || '-'})`;
+        if (!cMap.has(k)) cMap.set(k, { count: 0, w: 0, c: 0, aging: 0, shelves: new Set() });
+        const o = cMap.get(k);
+        o.count++;
+        o.w += Number(s.weight_kg || 0);
+        o.c += Number(s.cbm || 0);
+        if (isOld(s)) o.aging++;
+        if (s.shelf_id) o.shelves.add(s.shelf_id);
+    });
+    const topClientsStr = [...cMap.entries()]
+        .sort((a, b) => b[1].count - a[1].count || b[1].w - a[1].w)
+        .slice(0, 25)
+        .map(([k, v]) => `${k}: ${v.count} طرد | ${v.w.toFixed(2)}kg | ${v.c.toFixed(4)}CBM | متأخر:${v.aging} | رفوف:[${[...v.shelves].join(',')}]`)
+        .join('\n');
+
+    // إحصائيات الغرف والتغليف والشحن
+    const byRoom = {};
+    const byShipType = {};
+    const byPack = {};
+    safeShip.forEach(s => {
+        const r = (typeof shelfRegistry !== 'undefined' && shelfRegistry.get(s.shelf_id)?.room) || 'غير محدد';
+        byRoom[r] = (byRoom[r] || 0) + 1;
+        const st = s.shipping_type || 'غير محدد';
+        byShipType[st] = (byShipType[st] || 0) + 1;
+        const pk = s.packaging_type || 'كيس';
+        byPack[pk] = (byPack[pk] || 0) + 1;
+    });
+
+    // بحث ذكي في الأرشيف وسجل الحركات بالكلمات المفتاحية من سؤال الموظف
+    const keywords = cp22b_extractKeywords(questionText);
+    const matchedArch = keywords.length
+        ? safeArch.filter(a => {
+            const hay = `${a.tracking_number} ${a.pkg_code} ${a.client_name} ${a.client_code} ${a.shelf_id} ${a.goods_type} ${a.notes}`.toLowerCase();
+            return keywords.some(kw => hay.includes(kw));
+        }).slice(0, 20)
+        : [];
+    const recentArch = safeArch.slice(0, 15);
+    const archContextRows = [...new Map([...matchedArch, ...recentArch].map(x => [x.id, x])).values()].slice(0, 25);
+
+    const matchedAudit = keywords.length
+        ? safeAudit.filter(l => {
+            const hay = `${l.action_type} ${l.tracking_number} ${l.pkg_code} ${l.client_name} ${l.client_code} ${l.from_shelf} ${l.to_shelf} ${l.details}`.toLowerCase();
+            return keywords.some(kw => hay.includes(kw));
+        }).slice(0, 20)
+        : [];
+    const recentAudit = safeAudit.slice(0, 18);
+    const auditContextRows = [...new Map([...matchedAudit, ...recentAudit].map((x, idx) => [x.id || idx, x])).values()].slice(0, 25);
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const enteredToday = safeShip.filter(s => String(s.created_at || '').slice(0, 10) === todayStr).length;
+    const deliveredToday = safeArch.filter(a => String(a.delivered_at || '').slice(0, 10) === todayStr).length;
+
+    const nowFormatted = typeof formatDateExact === 'function' ? formatDateExact(new Date().toISOString()) : todayStr;
+    const agingLimit = typeof agingDays !== 'undefined' ? agingDays : 15;
+
+    return `
+=== ملخص المخزن الحي (${nowFormatted}) ===
+• إجمالي الطرود الحالية: ${safeShip.length} طرد (${totals.uniqueCount} شحنة فريدة)
+• الوزن الكلي الحالي: ${totals.totalWeight.toFixed(2)} kg | الحجم الكلي الحالي: ${totals.totalCbm.toFixed(4)} CBM
+• الرفوف: ${occupiedShelves.length} مشغول من أصل ${allShelves.length || 49} | الفارغة (${emptyShelves.length}): ${emptyShelves.join(', ') || 'لا يوجد'}
+• توزيع الغرف: ${Object.entries(byRoom).map(([k, v]) => `${k}=${v}`).join(' | ')}
+• توزيع أنواع الشحن: ${Object.entries(byShipType).map(([k, v]) => `${k}=${v}`).join(' | ')}
+• توزيع التغليف: ${Object.entries(byPack).map(([k, v]) => `${k}=${v}`).join(' | ')}
+• حركة اليوم: أُدخل ${enteredToday} طرد | سُلّم ${deliveredToday} طرد
+• الأرشيف الكلي (المُسلّمة): ${safeArch.length} طرد (${archTotals.totalWeight.toFixed(2)} kg | ${archTotals.totalCbm.toFixed(4)} CBM)
+• الطرود المتأخرة (أكثر من ${agingLimit} يوم): ${agingItems.length}
+• الطرود بها تناقضات بيانات: ${anomalyItems.length}
+• الطرود الراجعة: ${returnedItems.length} | غير المعلومة: ${unknownItems.length}
+• الطرود على الطوابق المرتفعة/العلوية (مستوى 3 أو 4): ${highLevelItems.length} طرد
+• الشحنات الفاشلة المحلية (IndexedDB): ${safeFailed.length} صورة
+
+=== أعلى 10 طرود وزناً (kg) ===
+${topHeavy.map(s => fmtRow(s)).join('\n') || 'لا يوجد'}
+
+=== أكبر 10 طرود حجماً (CBM) ===
+${topCbm.map(s => fmtRow(s)).join('\n') || 'لا يوجد'}
+
+=== أقدم 10 طرود في المخزن ===
+${topOldest.map(s => fmtRow(s)).join('\n') || 'لا يوجد'}
+
+=== الشحنات المجزّأة الناقصة حالياً (${partialLines.length}) ===
+${partialLines.slice(0, 20).join('\n') || 'لا يوجد'}
+
+=== ملخص العملاء النشطين (أعلى 25) ===
+${topClientsStr || 'لا يوجد'}
+
+=== جميع الطرود الحالية بالمخزن (${Math.min(450, safeShip.length)} من ${safeShip.length}) ===
+الصيغة: الرمز | التتبع | العميل | الكود | الطابق(الغرفة) | الوزن | الحجم | التسلسل | الشحن | التغليف | البضاعة | المدة | الحالة | ملاحظات
+${safeShip.slice(0, 450).map(s => fmtRow(s)).join('\n') || 'المخزن فارغ'}
+
+=== أحدث/مطابق من أرشيف المُسلّمة (${archContextRows.length} من ${safeArch.length}) ===
+${archContextRows.map(s => fmtRow(s, true)).join('\n') || 'لا يوجد'}
+
+=== أحدث/مطابق من سجل الحركات (${auditContextRows.length} من ${safeAudit.length}) ===
+${auditContextRows.map(l => {
+    const m = typeof extractAuditMeta === 'function' ? extractAuditMeta(l) : { actor: 'النظام', cleanDetails: l.details || '' };
+    return `[${String(l.created_at || '').slice(0, 16).replace('T', ' ')}] ${l.action_type} | ${m.actor} | ${l.pkg_code || l.tracking_number || '-'} | ${l.client_name || '-'} | ${l.from_shelf || '-'}->${l.to_shelf || '-'} | ${String(m.cleanDetails || '').slice(0, 90)}`;
+}).join('\n') || 'لا يوجد'}
+
+=== قائمة الشحنات الفاشلة المحلية (${safeFailed.length}) ===
+${safeFailed.slice(0, 15).map(f => `${f.fileName || '-'} | طابق مقترح:${f.shelfId || '-'} | سبب:${f.reason || '-'} | تتبع:${f.partial?.tracking_number || '-'}`).join('\n') || 'لا يوجد'}
+`.trim();
+};
+
+// عرض تنبيه محلي واضح داخل نافذة المساعد (بدون تلويث محادثة الفريق برسائل خطأ مكررة)
+function cp22b_showNoticeInChat(title, desc, showSettingsBtn = false, retryQuestion = '') {
+    if (!copilotMessagesEl) return;
+    copilotMessagesEl.querySelectorAll('.cp-local-notice').forEach(el => el.remove());
+
+    const el = document.createElement('div');
+    el.className = 'cp-msg ai cp-local-notice';
+    el.style.borderRightColor = '#dc2626';
+    el.innerHTML = `
+        <div class="cp-msg-head"><span>⚙️ تنبيه مساعد المخزن</span></div>
+        <div class="cp-msg-body"><strong>${escHtml(title)}</strong>\n${escHtml(desc)}</div>
+        <div class="cp-msg-foot" style="gap:6px;flex-wrap:wrap;">
+            ${showSettingsBtn ? '<button type="button" class="cp-copy-btn" data-cp-open-settings="1" style="background:#2563eb;color:#fff;border-color:#2563eb;">⚙️ فتح إعدادات النظام و AI</button>' : ''}
+            ${retryQuestion ? '<button type="button" class="cp-copy-btn" data-cp-retry="1">↻ إعادة المحاولة</button>' : ''}
+        </div>
+    `;
+    cp22b_lastFailedQuestion = retryQuestion || '';
+    copilotMessagesEl.appendChild(el);
+    copilotMessagesEl.scrollTop = copilotMessagesEl.scrollHeight;
+}
+
+copilotMessagesEl?.addEventListener('click', (e) => {
+    if (e.target.closest('button[data-cp-open-settings]')) {
+        document.getElementById('open-settings-btn')?.click();
+        return;
+    }
+    if (e.target.closest('button[data-cp-retry]') && cp22b_lastFailedQuestion) {
+        const q = cp22b_lastFailedQuestion;
+        copilotMessagesEl.querySelectorAll('.cp-local-notice').forEach(el => el.remove());
+        askCopilotAI(q, null);
+    }
+});
+
+// ترقية دالة الإجابة لتستخدم AI حقيقي مخصص حصراً للمخزن وبكل اللغات + ذاكرة محادثة
+askCopilotAI = async function(questionText, userMsgId) {
+    cp22b_updateStatusUI();
+    const key = getGeminiApiKeySafe();
+
+    if (!key) {
+        cp22b_showNoticeInChat(
+            'مفتاح Gemini API غير محفوظ على هذا الرابط',
+            `افتح «إعدادات النظام و AI» وأدخل مفتاح Gemini API (الذي يبدأ بـ AIzaSy...) ثم اضغط حفظ.\n(ملاحظة: التخزين المحلي يختلف إذا تغيّر رابط أو رقم البورت مثل 5500 عن 5501 — الرابط الحالي: ${location.host})`,
+            true,
+            questionText
+        );
+        return;
+    }
+
+    copilotBusy = true;
+    if (copilotSendBtn) copilotSendBtn.disabled = true;
+    copilotTypingEl?.classList.remove('hidden');
+
+    try {
+        const warehouseCtx = buildWarehouseContextForCopilot(questionText);
+
+        // بناء ذاكرة المحادثة (آخر 10 رسائل حقيقية بدون ردود fallback المحلية القديمة)
+        const cleanHistory = copilotMessages
+            .filter(m =>
+                m.id !== userMsgId &&
+                !m.metadata?.fallback &&
+                !String(m.content || '').includes('رد محلي سريع')
+            )
+            .slice(-10)
+            .map(m => ({
+                role: m.role === 'ai' ? 'model' : 'user',
+                text: m.role === 'ai'
+                    ? String(m.content || '').slice(0, 1200)
+                    : `${m.sender_name || 'موظف'}: ${String(m.content || '').slice(0, 600)}`
+            }));
+
+        const contentsHistory = [];
+        for (const item of cleanHistory) {
+            if (!contentsHistory.length && item.role === 'model') continue;
+            if (contentsHistory.length && contentsHistory[contentsHistory.length - 1].role === item.role) {
+                contentsHistory[contentsHistory.length - 1].parts[0].text += `\n\n${item.text}`;
+            } else {
+                contentsHistory.push({ role: item.role, parts: [{ text: item.text }] });
+            }
+        }
+        // ضمان أن تسبق آخر رسالة user أي رسالة أخرى بشكل صحيح
+        if (contentsHistory.length && contentsHistory[contentsHistory.length - 1].role === 'user') {
+            contentsHistory.pop();
+        }
+
+        const latestTurnText = `${warehouseCtx}\n\n========================\nرسالة/سؤال الموظف الحالي (${currentUser?.display_name || 'موظف'}):\n${questionText}`;
+        contentsHistory.push({ role: 'user', parts: [{ text: latestTurnText }] });
+
+        const sysPrompt = `أنت "مساعد المخزن الذكي" المبرمج حصراً لنظام مخزن شركة الوسام إكسبريس (المخزن الذكي 3D) في بغداد.
+
+قواعدك الأساسية الثابتة:
+1. التخصص الحصري بالمخزن: تجيب فقط على الأسئلة والمهام المتعلقة بالمخزن، الشحنات، الطرود، أرقام التتبع، رموز PKG، العملاء، الرفوف والطوابق والغرف، الأوزان (kg)، الأحجام (CBM)، الشحن الجوي والبحري، التغليف، المتأخرة، الراجعة، غير المعلومة، التناقضات، الشحنات الناقصة/المجزّأة، أرشيف المُسلّمة، الشحنات الفاشلة، سجل الحركات، أداء الموظفين (حسب البيانات المرفقة فقط)، أو صياغة رسائل وتقارير وتنبيهات للعملاء والموظفين تخص الشحنات.
+2. رفض الأسئلة الخارجة عن المخزن: إذا سأل المستخدم عن أي شيء لا علاقة له بالمخزن (طبخ، رياضة، نكت، سياسة، برمجة عامة، أخبار، معلومات عامة...)، اعتذر بلطف واختصار بنفس لغة/لهجة المستخدم وذكّره أنك مساعد مخصص حصراً لنظام المخزن.
+3. مطابقة اللغة واللهجة تلقائياً:
+   - إذا سألك باللهجة العراقية (مثل: شنو، وين، شكد، منو، شعندي، صغلي...) جاوب بعراقي مهذّب وطبيعي وواضح.
+   - إذا سألك بالعربية الفصحى جاوب بفصحى سلسة واحترافية.
+   - إذا سألك بالإنكليزية (English) جاوب بإنكليزية واضحة ومهنية.
+   - إذا سألك بأي لغة أخرى جاوب بنفس لغته.
+4. الدقة التامة وعدم الاختلاق: اعتمد حصراً على البيانات الحية المرفقة. لا تخترع أي رقم تتبع أو اسم عميل أو وزن أو طابق غير موجود في البيانات. اذكر دائماً رمز الطرد داخل \`...\` والطابق واسم العميل والوزن/الحجم عند عرض شحنات.
+5. فهم الأسئلة العامة بذكاء: إذا سأل مثلاً عن "شحنات مرتفعة" أو "high shipments"، اعرض بإيجاز أوضح 3 زوايا من البيانات الحقيقية: (أ) أعلى الطرود وزناً، (ب) أكبر الطرود حجماً CBM، و(ج) الطرود الموجودة على الطوابق المرتفعة/العلوية (مستوى 3 و4)، ثم اسأله إذا كان يقصد زاوية محددة.
+6. الترتيب والاختصار: استخدم نقاطاً مرتبة وواضحة ومناسبة للعرض داخل نافذة محادثة. لا تطبع بيانات خام ضخمة بلا داعٍ.`;
+
+        const replyContent = await callGeminiGeneralSafe({
+            systemInstruction: sysPrompt,
+            contentsHistory,
+            jsonMode: false
+        });
+
+        const aiMsg = {
+            id: genCopilotMsgId('AI'),
+            role: 'ai',
+            sender_name: 'مساعد المخزن الذكي',
+            sender_username: 'ai-copilot',
+            sender_role: 'نظام',
+            content: replyContent,
+            reply_to_id: userMsgId,
+            metadata: { real_ai: true, model: cp22b_cachedModel },
+            created_at: new Date().toISOString()
+        };
+
+        copilotTypingEl?.classList.add('hidden');
+        copilotBusy = false;
+        if (copilotSendBtn) copilotSendBtn.disabled = false;
+
+        await persistCopilotMessage(aiMsg);
+        logAudit('مساعد AI', {
+            source: 'مساعد المخزن الذكي',
+            details: `رد AI حقيقي (${cp22b_cachedModel || 'gemini'}) على سؤال: "${String(questionText).slice(0, 120)}"`
+        });
+    } catch (err) {
+        copilotTypingEl?.classList.add('hidden');
+        copilotBusy = false;
+        if (copilotSendBtn) copilotSendBtn.disabled = false;
+
+        const msg = String(err?.message || err || 'خطأ غير معروف');
+        cp22b_showNoticeInChat(
+            'تعذّر الحصول على رد من الذكاء الاصطناعي',
+            msg,
+            /INVALID_KEY|NO_API_KEY/i.test(msg),
+            questionText
+        );
+    }
+};
+
+// تحديث مؤشر حالة الاتصال عند فتح نافذة المساعد أو تشغيل النظام
+document.getElementById('open-copilot-btn')?.addEventListener('click', cp22b_updateStatusUI);
+document.getElementById('copilot-fab')?.addEventListener('click', cp22b_updateStatusUI);
+cp22b_updateStatusUI();
+
+// ==========================================
+// 22-C. إصلاح قراءة وحفظ مفتاح Gemini API بدون قيود صيغة صارمة
+//       + إدخال وتجربة المفتاح مباشرة من داخل نافذة المساعد + تشخيص آمن
+// ==========================================
+let cp22c_memoryKey = '';
+
+function cp22c_cleanKey(raw) {
+    return String(raw || '').replace(/[\s\u200B-\u200D\uFEFF]+/g, '');
+}
+
+function cp22c_isProbableKey(val) {
+    const s = cp22c_cleanKey(val);
+    if (s.length < 20 || s.length > 220) return false;
+    if (/^eyJ/i.test(s)) return false; // تجاهل رموز JWT الخاصة بقاعدة البيانات
+    if (/^https?:\/\//i.test(s)) return false;
+    if (/^[•*]+$/.test(s)) return false;
+    if (/^(true|false|null|undefined)$/i.test(s)) return false;
+    if (/^(SES|PKG|CP|AI|USR|N)-/i.test(s)) return false;
+    return /^[A-Za-z0-9\-_\.]+$/.test(s);
+}
+
+function cp22c_maskKey(val) {
+    const s = cp22c_cleanKey(val);
+    if (!s) return 'فارغ';
+    if (s.length <= 8) return `(${s.length} حرف — قصير جداً)`;
+    return `${s.slice(0, 4)}...${s.slice(-4)} (${s.length} حرف)`;
+}
+
+function cp22c_saveKeyEverywhere(rawKey) {
+    const cleaned = cp22c_cleanKey(rawKey);
+    if (!cleaned) return '';
+    cp22c_memoryKey = cleaned;
+    cp22b_cachedModel = '';
+    try { localStorage.setItem('wh_gemini_api_key', cleaned); } catch (_) {}
+    const settingsInput = document.getElementById('api-key-input');
+    if (settingsInput) settingsInput.value = cleaned;
+    return cleaned;
+}
+
+// قراءة مرنة تشمل الذاكرة، التخزين المحلي، حقل الإعدادات، والمتغيرات العامة
+getGeminiApiKeySafe = function() {
+    if (cp22c_isProbableKey(cp22c_memoryKey)) return cp22c_cleanKey(cp22c_memoryKey);
+
+    // 1. المفتاح المحفوظ مباشرةً من المساعد أو من الإعدادات
+    for (const store of [localStorage, sessionStorage]) {
+        try {
+            const direct = store.getItem('wh_gemini_api_key');
+            if (cp22c_isProbableKey(direct)) return cp22c_cleanKey(direct);
+        } catch (_) {}
+    }
+
+    // 2. حقل نافذة الإعدادات (#api-key-input)
+    const inputVal = cp22c_cleanKey(document.getElementById('api-key-input')?.value || '');
+    if (cp22c_isProbableKey(inputVal)) return inputVal;
+
+    // 3. مفاتيح التخزين الشائعة (نص مباشر أو داخل JSON)
+    const knownNames = [
+        'gemini_api_key', 'geminiApiKey', 'GEMINI_API_KEY',
+        'apiKey', 'api_key', 'wh_api_key', 'geminiKey',
+        'warehouse_api_key', 'warehouse_gemini_key', 'settings', 'appSettings', 'wh_settings'
+    ];
+    for (const store of [localStorage, sessionStorage]) {
+        for (const name of knownNames) {
+            try {
+                const raw = store.getItem(name);
+                if (!raw) continue;
+                const trimmed = raw.trim();
+                if (trimmed.startsWith('{')) {
+                    const obj = JSON.parse(trimmed);
+                    for (const [ok, ov] of Object.entries(obj || {})) {
+                        if (/gemini|api.?key/i.test(ok) && typeof ov === 'string' && cp22c_isProbableKey(ov)) {
+                            return cp22c_cleanKey(ov);
+                        }
+                    }
+                } else if (cp22c_isProbableKey(trimmed)) {
+                    return cp22c_cleanKey(trimmed);
+                }
+            } catch (_) {}
+        }
+    }
+
+    // 4. مسح شامل لأي قيمة تبدأ بصيغ مفاتيح Google (AIza أو AQ.)
+    const googlePatterns = [/AIza[0-9A-Za-z\-_]{20,}/, /AQ\.[0-9A-Za-z\-_\.]{20,}/];
+    for (const store of [localStorage, sessionStorage]) {
+        try {
+            for (let i = 0; i < store.length; i++) {
+                const val = String(store.getItem(store.key(i)) || '');
+                for (const pat of googlePatterns) {
+                    const m = val.match(pat);
+                    if (m) return m[0];
+                }
+            }
+        } catch (_) {}
+    }
+
+    // 5. المتغيرات البرمجية داخل app.js (إن كان المفتاح مكتوباً في الكود)
+    const probeGetters = [
+        () => (typeof geminiApiKey !== 'undefined' ? geminiApiKey : ''),
+        () => (typeof GEMINI_API_KEY !== 'undefined' ? GEMINI_API_KEY : ''),
+        () => (typeof geminiKey !== 'undefined' ? geminiKey : ''),
+        () => (typeof apiKey !== 'undefined' ? apiKey : ''),
+        () => (typeof API_KEY !== 'undefined' ? API_KEY : ''),
+        () => (typeof settings !== 'undefined' ? (settings?.gemini_api_key || settings?.apiKey || '') : ''),
+        () => (typeof appSettings !== 'undefined' ? (appSettings?.gemini_api_key || appSettings?.apiKey || '') : '')
+    ];
+    for (const fn of probeGetters) {
+        try {
+            const candidate = cp22c_cleanKey(fn());
+            if (cp22c_isProbableKey(candidate)) return candidate;
+        } catch (_) {}
+    }
+
+    return '';
+};
+
+// التقاط زر «حفظ الإعدادات» عبر document حتى لو استُبدل الزر برمجياً في مكان آخر
+document.addEventListener('click', (e) => {
+    if (!e.target.closest('#save-settings-btn')) return;
+    const raw = document.getElementById('api-key-input')?.value || '';
+    const cleaned = cp22c_cleanKey(raw);
+    if (cleaned.length >= 10) {
+        cp22c_saveKeyEverywhere(cleaned);
+    }
+    setTimeout(() => cp22b_updateStatusUI(), 150);
+}, true);
+
+// عرض مؤشر الاتصال مع أول وآخر 4 أحرف فقط من المفتاح المكتشف
+cp22b_updateStatusUI = function() {
+    const sub = document.getElementById('copilot-subtitle');
+    if (!sub) return;
+    const key = getGeminiApiKeySafe();
+    if (key) {
+        sub.textContent = `🟢 AI حقيقي متصل (${key.slice(0, 4)}...${key.slice(-4)}) — عربي / عراقي / إنكليزي`;
+        sub.style.color = '#bbf7d0';
+    } else {
+        sub.textContent = '🔴 لم يُكتشف مفتاح Gemini API — ألصقه بالأسفل مباشرةً أو في الإعدادات';
+        sub.style.color = '#fecaca';
+    }
+};
+
+// سطر تشخيصي آمن يوضح حالة الحقل والمفاتيح المحفوظة دون كشف المفتاح كاملاً
+function cp22c_buildDiagnosticLine() {
+    const inputVal = cp22c_cleanKey(document.getElementById('api-key-input')?.value || '');
+    const lsKeys = [];
+    try {
+        for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (/key|api|gemini|setting/i.test(k || '')) {
+                lsKeys.push(`${k}: ${cp22c_maskKey(localStorage.getItem(k))}`);
+            }
+        }
+    } catch (_) {}
+    return `تشخيص: حقل الإعدادات = ${cp22c_maskKey(inputVal)}${lsKeys.length ? ` | مفاتيح محفوظة = [${lsKeys.join(' ، ')}]` : ' | لا توجد مفاتيح API في localStorage'}`;
+}
+
+// إضافة حقل لصق وتجربة المفتاح مباشرةً داخل رسالة التنبيه في المحادثة
+cp22b_showNoticeInChat = function(title, desc, showSettingsBtn = false, retryQuestion = '') {
+    if (!copilotMessagesEl) return;
+    copilotMessagesEl.querySelectorAll('.cp-local-notice').forEach(el => el.remove());
+
+    const needsKey = /غير محفوظ|NO_API_KEY|INVALID_KEY/i.test(title + ' ' + desc);
+    const el = document.createElement('div');
+    el.className = 'cp-msg ai cp-local-notice';
+    el.style.borderRightColor = '#dc2626';
+
+    const keyBoxHtml = needsKey ? `
+        <div style="margin-top:8px;padding:8px;border-radius:10px;background:rgba(15,23,42,0.05);border:1px dashed #94a3b8;display:flex;flex-direction:column;gap:6px;">
+            <div style="font-size:0.75rem;font-weight:700;">ألصق مفتاح Gemini API هنا مباشرةً ليُحفظ ويُختبر فوراً:</div>
+            <div style="display:flex;gap:5px;align-items:center;">
+                <input type="password" id="cp22c-inline-key-input" placeholder="AIzaSy..." autocomplete="off" dir="ltr" style="flex:1;padding:6px 8px;border-radius:8px;border:1px solid #cbd5e1;font-size:0.78rem;min-width:0;">
+                <button type="button" class="cp-copy-btn" data-cp22c-toggle-eye="1" title="إظهار / إخفاء">👁</button>
+            </div>
+            <button type="button" class="cp-copy-btn" data-cp22c-save-test="1" style="background:#16a34a;color:#fff;border-color:#16a34a;padding:6px 10px;">💾 حفظ المفتاح وتشغيل المساعد الآن</button>
+            <small id="cp22c-diag-line" style="font-size:0.68rem;opacity:0.85;word-break:break-word;direction:rtl;">${escHtml(cp22c_buildDiagnosticLine())}</small>
+        </div>
+    ` : '';
+
+    el.innerHTML = `
+        <div class="cp-msg-head"><span>⚙️ تنبيه مساعد المخزن</span></div>
+        <div class="cp-msg-body"><strong>${escHtml(title)}</strong>\n${escHtml(desc)}</div>
+        ${keyBoxHtml}
+        <div class="cp-msg-foot" style="gap:6px;flex-wrap:wrap;">
+            ${showSettingsBtn ? '<button type="button" class="cp-copy-btn" data-cp-open-settings="1" style="background:#2563eb;color:#fff;border-color:#2563eb;">⚙️ فتح الإعدادات</button>' : ''}
+            ${retryQuestion ? '<button type="button" class="cp-copy-btn" data-cp-retry="1">↻ إعادة المحاولة</button>' : ''}
+        </div>
+    `;
+    cp22b_lastFailedQuestion = retryQuestion || '';
+    copilotMessagesEl.appendChild(el);
+    copilotMessagesEl.scrollTop = copilotMessagesEl.scrollHeight;
+};
+
+copilotMessagesEl?.addEventListener('click', async (e) => {
+    if (e.target.closest('button[data-cp22c-toggle-eye]')) {
+        const inp = document.getElementById('cp22c-inline-key-input');
+        if (inp) inp.type = inp.type === 'password' ? 'text' : 'password';
+        return;
+    }
+
+    const saveBtn = e.target.closest('button[data-cp22c-save-test]');
+    if (!saveBtn) return;
+
+    const inp = document.getElementById('cp22c-inline-key-input');
+    const cleaned = cp22c_cleanKey(inp?.value || '');
+    if (!cp22c_isProbableKey(cleaned)) {
+        showToast(`القيمة المُدخلة لا تبدو كمفتاح صالح (${cp22c_maskKey(cleaned)}) — تأكد من نسخ المفتاح كاملاً`, 'error');
+        return;
+    }
+
+    saveBtn.disabled = true;
+    saveBtn.textContent = '⏳ جاري الحفظ والاختبار...';
+    cp22c_saveKeyEverywhere(cleaned);
+    cp22b_updateStatusUI();
+
+    const pendingQ = cp22b_lastFailedQuestion;
+    copilotMessagesEl.querySelectorAll('.cp-local-notice').forEach(el => el.remove());
+
+    if (pendingQ) {
+        showToast('تم حفظ المفتاح! جاري إعادة إرسال سؤالك للمساعد...', 'success');
+        await askCopilotAI(pendingQ, null);
+    } else {
+        try {
+            await callGeminiGeneralSafe({ promptText: 'أجب بكلمة واحدة فقط: متصل' });
+            showToast('✅ تم التحقق من المفتاح بنجاح — المساعد جاهز!', 'success');
+        } catch (err) {
+            cp22b_showNoticeInChat('تعذّر التحقق من المفتاح', String(err?.message || err), true, '');
+        }
+    }
+});
+
+cp22b_updateStatusUI();
+
+// ==========================================
+// 22-D. معالجة خطأ QUOTA_EXCEEDED (429) الحقيقي
+//       + تجربة جميع الموديلات المتاحة تلقائياً + تقليص حجم الطلب
+//       + إظهار نص الخطأ الفعلي من Google + زر تغيير المفتاح
+// ==========================================
+const cp22d_cooldownMap = new Map(); // model -> timestamp (ms)
+let cp22d_lastKeyHash = '';
+let cp22d_lastAttemptReport = [];
+
+function cp22d_parseApiError(status, data) {
+    const rawMsg = String(data?.error?.message || `HTTP ${status}`).replace(/\s+/g, ' ').trim();
+    const statusStr = String(data?.error?.status || '');
+    const combined = `${rawMsg} ${statusStr}`;
+
+    const isAuth =
+        status === 401 ||
+        status === 403 ||
+        (status === 400 && /API_KEY_INVALID|API key not valid|invalid api key/i.test(combined)) ||
+        /API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(combined);
+
+    const isLimitZero = /limit\s*[:=]\s*0\b/i.test(rawMsg);
+    const isDaily = /PerDay|per day|daily/i.test(rawMsg);
+    const isRate = status === 429 || /RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(combined);
+    const isNotFound = status === 404 || /not found|not supported for generateContent/i.test(rawMsg);
+
+    return { status, rawMsg, statusStr, isAuth, isLimitZero, isDaily, isRate, isNotFound };
+}
+
+function cp22d_orderModels(modelsList) {
+    const now = Date.now();
+    const unique = [...new Set(modelsList.filter(Boolean))];
+    const ready = unique.filter(m => (cp22d_cooldownMap.get(m) || 0) <= now);
+    const cooling = unique.filter(m => (cp22d_cooldownMap.get(m) || 0) > now);
+    return [...ready, ...cooling];
+}
+
+// جلب قائمة الموديلات المتاحة مع ترتيب الموديلات الخفيفة والأسرع للحصص المجانية
+async function cp22d_discoverModelsSmart(key) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    try {
+        const res = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`,
+            { signal: ctrl.signal }
+        );
+        clearTimeout(timer);
+        if (!res.ok) return [];
+        const data = await res.json().catch(() => ({}));
+        const models = (data?.models || [])
+            .filter(m =>
+                Array.isArray(m.supportedGenerationMethods) &&
+                m.supportedGenerationMethods.includes('generateContent') &&
+                /gemini/i.test(m.name || '') &&
+                !/(embedding|imagen|tts|audio|aqa|veo|learnlm|robotics|computer-use|image)/i.test(m.name || '')
+            )
+            .map(m => String(m.name).replace(/^models\//, ''));
+
+        const score = (n) => {
+            let s = 0;
+            if (/flash-lite/i.test(n)) s += 55;
+            else if (/flash/i.test(n)) s += 50;
+            if (/2\.5/.test(n)) s += 28;
+            else if (/2\.0/.test(n)) s += 22;
+            else if (/3\.|3-/.test(n)) s += 18;
+            else if (/1\.5/.test(n)) s += 10;
+            if (/preview|exp/i.test(n)) s -= 12;
+            if (/pro/i.test(n)) s -= 20;
+            return s;
+        };
+        return [...new Set(models)].sort((a, b) => score(b) - score(a)).slice(0, 8);
+    } catch (_) {
+        clearTimeout(timer);
+        return [];
+    }
+}
+
+cp22b_updateStatusUI = function() {
+    const sub = document.getElementById('copilot-subtitle');
+    if (!sub) return;
+    const key = getGeminiApiKeySafe();
+    if (key) {
+        const modelPart = cp22b_cachedModel ? ` • ${cp22b_cachedModel}` : '';
+        const isAQ = key.startsWith('AQ.');
+        sub.textContent = `🟢 AI متصل (${key.slice(0, 4)}...${key.slice(-4)}${modelPart})${isAQ ? ' ⚠️ صيغة AQ' : ''}`;
+        sub.style.color = isAQ ? '#fde68a' : '#bbf7d0';
+    } else {
+        sub.textContent = '🔴 لم يُكتشف مفتاح Gemini API — ألصقه من الإعدادات أو من رسالة التنبيه';
+        sub.style.color = '#fecaca';
+    }
+};
+
+// محرك الاتصال المعدّل: لا يتوقف عند 429 بل يجرّب كل الموديلات ويسجل سبب فشل كل واحد
+callGeminiGeneralSafe = async function({
+    promptText = '',
+    imageDataUrl = null,
+    systemInstruction = '',
+    jsonMode = false,
+    contentsHistory = null
+}) {
+    const key = getGeminiApiKeySafe();
+    if (!key) throw new Error('NO_API_KEY');
+
+    const keyHash = cp22b_simpleHash(key);
+    if (keyHash !== cp22d_lastKeyHash) {
+        cp22b_cachedModel = '';
+        cp22d_cooldownMap.clear();
+        cp22d_lastKeyHash = keyHash;
+    }
+
+    let contents = [];
+    if (Array.isArray(contentsHistory) && contentsHistory.length) {
+        contents = contentsHistory;
+    } else {
+        const parts = [];
+        if (promptText) parts.push({ text: promptText });
+        if (imageDataUrl && String(imageDataUrl).startsWith('data:')) {
+            const commaIdx = imageDataUrl.indexOf(',');
+            if (commaIdx !== -1) {
+                const header = imageDataUrl.slice(0, commaIdx);
+                const base64 = imageDataUrl.slice(commaIdx + 1);
+                const mimeMatch = header.match(/data:([^;]+);/);
+                parts.push({
+                    inlineData: { mimeType: mimeMatch ? mimeMatch[1] : 'image/jpeg', data: base64 }
+                });
+            }
+        }
+        contents = [{ role: 'user', parts }];
+    }
+
+    const body = {
+        contents,
+        generationConfig: {
+            temperature: jsonMode ? 0.15 : 0.35,
+            maxOutputTokens: jsonMode ? 1200 : 1500
+        }
+    };
+    if (systemInstruction) {
+        body.systemInstruction = { parts: [{ text: systemInstruction }] };
+    }
+    if (jsonMode) {
+        body.generationConfig.responseMimeType = 'application/json';
+    }
+
+    const attemptReport = [];
+    let anyLimitZero = false;
+    let anyDaily = false;
+    let anyRate = false;
+    let lastRawMsg = '';
+
+    const runBatch = async (models) => {
+        for (const model of models) {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 22000);
+            try {
+                const res = await fetch(
+                    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
+                    {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(body),
+                        signal: ctrl.signal
+                    }
+                );
+                clearTimeout(timer);
+                const data = await res.json().catch(() => ({}));
+
+                if (!res.ok) {
+                    const info = cp22d_parseApiError(res.status, data);
+                    lastRawMsg = info.rawMsg;
+                    attemptReport.push(`${model} [${res.status}]: ${info.rawMsg.slice(0, 140)}`);
+
+                    if (info.isAuth) {
+                        const err = new Error(`INVALID_KEY: ${info.rawMsg}`);
+                        err.fatal = true;
+                        err.details = attemptReport;
+                        throw err;
+                    }
+                    if (info.isLimitZero) anyLimitZero = true;
+                    if (info.isDaily) anyDaily = true;
+                    if (info.isRate) {
+                        anyRate = true;
+                        // وضع الموديل باستراحة مؤقتة ثم تجربة الموديل التالي مباشرةً
+                        cp22d_cooldownMap.set(model, Date.now() + (info.isDaily || info.isLimitZero ? 600000 : 90000));
+                    }
+                    continue;
+                }
+
+                const cand = data?.candidates?.[0];
+                const outText = cand?.content?.parts?.map(p => p.text || '').join('').trim();
+                if (outText) {
+                    cp22b_cachedModel = model;
+                    cp22d_lastAttemptReport = [];
+                    cp22b_updateStatusUI();
+                    return outText;
+                }
+                attemptReport.push(`${model}: رد فارغ (${cand?.finishReason || 'unknown'})`);
+            } catch (err) {
+                clearTimeout(timer);
+                if (err?.fatal) throw err;
+                const m = err?.name === 'AbortError' ? 'انتهت المهلة (22 ثانية)' : String(err?.message || err);
+                attemptReport.push(`${model}: ${m}`);
+                lastRawMsg = m;
+            }
+        }
+        return null;
+    };
+
+    const initialList = cp22d_orderModels([
+        cp22b_cachedModel,
+        'gemini-2.5-flash',
+        'gemini-2.5-flash-lite',
+        'gemini-2.0-flash',
+        'gemini-2.0-flash-lite',
+        'gemini-1.5-flash'
+    ]);
+
+    let result = await runBatch(initialList);
+    if (!result) {
+        const discovered = await cp22d_discoverModelsSmart(key);
+        const remaining = cp22d_orderModels(discovered.filter(m => !initialList.includes(m)));
+        if (remaining.length) {
+            result = await runBatch(remaining);
+        }
+    }
+
+    if (result) return result;
+
+    cp22d_lastAttemptReport = attemptReport;
+    let tag = 'API_ERROR';
+    if (anyLimitZero) tag = 'QUOTA_ZERO';
+    else if (anyDaily) tag = 'QUOTA_DAILY';
+    else if (anyRate) tag = 'QUOTA_EXCEEDED';
+
+    const finalErr = new Error(`${tag}: ${lastRawMsg || 'فشلت جميع الموديلات المتاحة.'}`);
+    finalErr.details = attemptReport;
+    finalErr.tag = tag;
+    throw finalErr;
+};
+
+// بناء سياق مخزن مضغوط وأخف بكثير على حد التوكنز (مع وضع slim احتياطي)
+buildWarehouseContextForCopilot = function(questionText = '', mode = 'normal') {
+    const safeShip = Array.isArray(shipments) ? shipments : [];
+    const safeArch = Array.isArray(archive) ? archive : [];
+    const safeAudit = Array.isArray(auditLogs) ? auditLogs : [];
+    const safeFailed = Array.isArray(failedQueue) ? failedQueue : [];
+    const isSlim = mode === 'slim';
+
+    const totals = typeof calculateUniqueTotals === 'function'
+        ? calculateUniqueTotals(safeShip)
+        : { uniqueCount: safeShip.length, totalWeight: 0, totalCbm: 0 };
+    const allShelves = Array.isArray(ALL_SHELVES) ? ALL_SHELVES : [];
+    const occupiedShelves = [...new Set(safeShip.map(s => s.shelf_id).filter(Boolean))];
+    const emptyShelves = allShelves.filter(sh => !occupiedShelves.includes(sh));
+
+    const daysInWh = (iso) => {
+        if (!iso) return 0;
+        const ts = new Date(iso).getTime();
+        return Number.isFinite(ts) ? Math.max(0, Math.floor((Date.now() - ts) / 86400000)) : 0;
+    };
+    const isOld = (s) => typeof isAging === 'function' && isAging(s.created_at);
+    const agingItems = safeShip.filter(isOld);
+    const anomalyItems = typeof detectShipmentAnomalies === 'function'
+        ? safeShip.filter(s => detectShipmentAnomalies(s).length > 0)
+        : [];
+    const returnedItems = safeShip.filter(s => s.packaging_type === 'راجع' || String(s.notes || '').includes('راجع'));
+    const unknownItems = safeShip.filter(s => String(s.tracking_number || '').startsWith('UNKNOWN-') || String(s.notes || '').includes('غير معلوم'));
+
+    const keywords = cp22b_extractKeywords(questionText);
+    const fmtCompact = (s, isArch = false) => {
+        const flags = [
+            !isArch && isOld(s) ? 'متأخر' : '',
+            s.packaging_type === 'راجع' || String(s.notes || '').includes('راجع') ? 'راجع' : '',
+            String(s.tracking_number || '').startsWith('UNKNOWN-') ? 'غيرمعلوم' : ''
+        ].filter(Boolean).join(',');
+        return `${s.pkg_code || s.tracking_number || '-'}|${s.tracking_number || '-'}|${s.client_name || '-'}(${s.client_code || '-'})|${s.shelf_id || '-'}|${Number(s.weight_kg || 0).toFixed(1)}kg|${Number(s.cbm || 0).toFixed(3)}CBM|${s.shipping_type || '-'}|${s.packaging_type || '-'}|${isArch ? 'مُسلّم' : `${daysInWh(s.created_at)}ي`}${flags ? `|${flags}` : ''}`;
+    };
+
+    // إعطاء الأولوية للشحنات المطابقة لكلمات السؤال لتوفير التوكنز والحفاظ على الدقة
+    const maxShipRows = isSlim ? 25 : 140;
+    let prioritized = safeShip;
+    if (keywords.length && safeShip.length > maxShipRows) {
+        const matched = safeShip.filter(s => {
+            const hay = `${s.tracking_number} ${s.pkg_code} ${s.client_name} ${s.client_code} ${s.shelf_id} ${s.shipping_type} ${s.packaging_type} ${s.goods_type} ${s.notes}`.toLowerCase();
+            return keywords.some(kw => hay.includes(kw));
+        });
+        const rest = safeShip.filter(s => !matched.includes(s));
+        prioritized = [...matched, ...rest];
+    }
+
+    const clientMap = new Map();
+    safeShip.forEach(s => {
+        const k = `${s.client_name || 'بدون اسم'}(${s.client_code || '-'})`;
+        if (!clientMap.has(k)) clientMap.set(k, { c: 0, w: 0, v: 0, ag: 0 });
+        const o = clientMap.get(k);
+        o.c++; o.w += Number(s.weight_kg || 0); o.v += Number(s.cbm || 0); if (isOld(s)) o.ag++;
+    });
+    const topClients = [...clientMap.entries()]
+        .sort((a, b) => b[1].c - a[1].c || b[1].w - a[1].w)
+        .slice(0, isSlim ? 6 : 15)
+        .map(([k, v]) => `${k}: ${v.c}طرد/${v.w.toFixed(1)}kg/${v.v.toFixed(3)}CBM/متأخر:${v.ag}`)
+        .join(' ; ');
+
+    const matchedArch = (!isSlim && keywords.length)
+        ? safeArch.filter(a => {
+            const h = `${a.tracking_number} ${a.pkg_code} ${a.client_name} ${a.client_code} ${a.shelf_id}`.toLowerCase();
+            return keywords.some(kw => h.includes(kw));
+        }).slice(0, 10)
+        : [];
+    const archRows = [...matchedArch, ...safeArch.slice(0, isSlim ? 0 : 5)].slice(0, 12);
+
+    const matchedAudit = (!isSlim && keywords.length)
+        ? safeAudit.filter(l => {
+            const h = `${l.action_type} ${l.tracking_number} ${l.pkg_code} ${l.client_name} ${l.details}`.toLowerCase();
+            return keywords.some(kw => h.includes(kw));
+        }).slice(0, 8)
+        : [];
+    const audRows = [...matchedAudit, ...safeAudit.slice(0, isSlim ? 0 : 4)].slice(0, 10);
+
+    return [
+        `ملخص المخزن الحي (${new Date().toISOString().slice(0, 16).replace('T', ' ')}):`,
+        `الطرود الحالية: ${safeShip.length} (${totals.uniqueCount} شحنة) | الوزن: ${totals.totalWeight.toFixed(2)}kg | الحجم: ${totals.totalCbm.toFixed(4)}CBM`,
+        `الرفوف: ${occupiedShelves.length}/${allShelves.length || 49} مشغول | الفارغة(${emptyShelves.length}): ${emptyShelves.slice(0, 20).join(',')}`,
+        `الأرشيف: ${safeArch.length} | المتأخرة(>${typeof agingDays !== 'undefined' ? agingDays : 15}ي): ${agingItems.length} | تناقضات: ${anomalyItems.length} | راجع: ${returnedItems.length} | غيرمعلوم: ${unknownItems.length} | فاشلة: ${safeFailed.length}`,
+        `أبرز العملاء: ${topClients || 'لا يوجد'}`,
+        `الطرود الحالية (${Math.min(maxShipRows, prioritized.length)}/${safeShip.length}) [الرمز|التتبع|العميل|الطابق|الوزن|CBM|الشحن|التغليف|المدة]:`,
+        prioritized.slice(0, maxShipRows).map(s => fmtCompact(s, false)).join('\n') || 'المخزن فارغ',
+        ...(archRows.length ? [`الأرشيف (عينة/مطابق ${archRows.length}/${safeArch.length}):`, archRows.map(s => fmtCompact(s, true)).join('\n')] : []),
+        ...(audRows.length ? [`سجل الحركات (عينة/مطابق ${audRows.length}):`, audRows.map(l => `${String(l.created_at || '').slice(0, 10)}|${l.action_type}|${l.pkg_code || l.tracking_number || '-'}|${l.from_shelf || '-'}->${l.to_shelf || '-'}`).join('\n')] : [])
+    ].join('\n');
+};
+
+// رسالة خطأ واضحة تعرض سبب الرفض الفعلي + تفاصيل الموديلات + زر تغيير المفتاح
+cp22b_showNoticeInChat = function(title, desc, showSettingsBtn = false, retryQuestion = '', technicalLines = []) {
+    if (!copilotMessagesEl) return;
+    copilotMessagesEl.querySelectorAll('.cp-local-notice').forEach(el => el.remove());
+
+    const key = getGeminiApiKeySafe();
+    const isAQ = key.startsWith('AQ.');
+    const autoOpenKeyBox = /غير محفوظ|NO_API_KEY|INVALID_KEY|QUOTA_ZERO/i.test(title + ' ' + desc);
+    const techHtml = Array.isArray(technicalLines) && technicalLines.length
+        ? `<details style="margin-top:6px;font-size:0.71rem;opacity:0.9;"><summary style="cursor:pointer;font-weight:700;">عرض تفاصيل رد السيرفر (${technicalLines.length} موديل)</summary><div dir="ltr" style="margin-top:4px;text-align:left;background:rgba(15,23,42,0.06);padding:6px;border-radius:7px;max-height:110px;overflow-y:auto;font-family:Consolas,monospace;line-height:1.45;">${technicalLines.map(l => escHtml(l)).join('<br>')}</div></details>`
+        : '';
+
+    const el = document.createElement('div');
+    el.className = 'cp-msg ai cp-local-notice';
+    el.style.borderRightColor = '#dc2626';
+    el.innerHTML = `
+        <div class="cp-msg-head"><span>⚙️ تنبيه مساعد المخزن</span></div>
+        <div class="cp-msg-body"><strong>${escHtml(title)}</strong>\n${escHtml(desc)}${isAQ ? '\n\n💡 <strong>ملاحظة مهمّة:</strong> المفتاح المحفوظ حالياً يبدأ بـ <code dir="ltr">AQ.</code> — مفاتيح Gemini API القياسية من Google AI Studio تبدأ عادةً بـ <code dir="ltr">AIzaSy...</code>.' : ''}</div>
+        ${techHtml}
+        <div id="cp22d-keybox-wrap" class="${autoOpenKeyBox ? '' : 'hidden'}" style="margin-top:8px;padding:8px;border-radius:10px;background:rgba(15,23,42,0.05);border:1px dashed #94a3b8;display:flex;flex-direction:column;gap:6px;">
+            <div style="font-size:0.75rem;font-weight:700;">ألصق مفتاح Gemini API جديد (من Google AI Studio) ليُحفظ ويُختبر فوراً:</div>
+            <div style="display:flex;gap:5px;align-items:center;">
+                <input type="password" id="cp22c-inline-key-input" placeholder="AIzaSy..." autocomplete="off" dir="ltr" style="flex:1;padding:6px 8px;border-radius:8px;border:1px solid #cbd5e1;font-size:0.78rem;min-width:0;">
+                <button type="button" class="cp-copy-btn" data-cp22c-toggle-eye="1" title="إظهار / إخفاء">👁</button>
+            </div>
+            <button type="button" class="cp-copy-btn" data-cp22c-save-test="1" style="background:#16a34a;color:#fff;border-color:#16a34a;padding:6px 10px;">💾 حفظ المفتاح وتشغيل المساعد الآن</button>
+        </div>
+        <div class="cp-msg-foot" style="gap:6px;flex-wrap:wrap;">
+            <button type="button" class="cp-copy-btn" data-cp22d-show-keybox="1" style="background:#0f766e;color:#fff;border-color:#0f766e;">🔑 تغيير المفتاح</button>
+            ${showSettingsBtn ? '<button type="button" class="cp-copy-btn" data-cp-open-settings="1" style="background:#2563eb;color:#fff;border-color:#2563eb;">⚙️ الإعدادات</button>' : ''}
+            ${retryQuestion ? '<button type="button" class="cp-copy-btn" data-cp-retry="1">↻ إعادة المحاولة</button>' : ''}
+        </div>
+    `;
+    cp22b_lastFailedQuestion = retryQuestion || '';
+    copilotMessagesEl.appendChild(el);
+    copilotMessagesEl.scrollTop = copilotMessagesEl.scrollHeight;
+};
+
+copilotMessagesEl?.addEventListener('click', (e) => {
+    if (e.target.closest('button[data-cp22d-show-keybox]')) {
+        const wrap = copilotMessagesEl.querySelector('#cp22d-keybox-wrap');
+        wrap?.classList.toggle('hidden');
+        copilotMessagesEl.querySelector('#cp22c-inline-key-input')?.focus();
+    }
+});
+
+// ترقية دالة المحادثة مع إعادة محاولة تلقائية بالوضع الخفيف عند خطأ التوكنز/المعدل
+askCopilotAI = async function(questionText, userMsgId) {
+    cp22b_updateStatusUI();
+    const key = getGeminiApiKeySafe();
+    if (!key) {
+        cp22b_showNoticeInChat(
+            'مفتاح Gemini API غير محفوظ على هذا الرابط',
+            `ألصق مفتاحك أدناه أو افتح إعدادات النظام و AI (الرابط الحالي: ${location.host}).`,
+            true,
+            questionText
+        );
+        return;
+    }
+
+    copilotBusy = true;
+    if (copilotSendBtn) copilotSendBtn.disabled = true;
+    copilotTypingEl?.classList.remove('hidden');
+
+    const sysPrompt = `أنت "مساعد المخزن الذكي" المخصص حصراً لنظام مخزن شركة الوسام إكسبريس (المخزن الذكي 3D).
+1. أجب فقط عن ما يخص المخزن: الشحنات، الطرود، أرقام التتبع، العملاء، الرفوف، الوزن (kg)، الحجم (CBM)، الشحن الجوي/البحري، التغليف، المتأخرة، الراجعة، غير المعلومة، التناقضات، الأرشيف، الفاشلة، سجل الحركات، وصياغة رسائل العملاء.
+2. إذا سُئلت عن موضوع خارج المخزن، اعتذر بلطف واختصار بنفس لغة السائل.
+3. طابق لغة/لهجة السائل تلقائياً (عراقي مهذّب، عربي فصيح، إنكليزي، إلخ).
+4. اعتمد حصراً على البيانات الحية المرفقة ولا تخترع أي رقم. ضع رمز الطرد داخل \`...\`.
+5. إذا سأل المستخدم عن "شحنات مرتفعة" أو سؤال عام، اعرض باختصار: أعلى الطرود وزناً، أكبرها حجماً CBM، وأكثرها بقاءً أو الموجودة على الطوابق العليا.`;
+
+    const buildContents = (ctxMode) => {
+        const cleanHist = copilotMessages
+            .filter(m => m.id !== userMsgId && !m.metadata?.fallback && !String(m.content || '').includes('رد محلي سريع'))
+            .slice(ctxMode === 'slim' ? -2 : -6)
+            .map(m => ({
+                role: m.role === 'ai' ? 'model' : 'user',
+                text: m.role === 'ai' ? String(m.content || '').slice(0, 500) : String(m.content || '').slice(0, 300)
+            }));
+
+        const contents = [];
+        for (const h of cleanHist) {
+            if (!contents.length && h.role === 'model') continue;
+            if (contents.length && contents[contents.length - 1].role === h.role) {
+                contents[contents.length - 1].parts[0].text += `\n${h.text}`;
+            } else {
+                contents.push({ role: h.role, parts: [{ text: h.text }] });
+            }
+        }
+        if (contents.length && contents[contents.length - 1].role === 'user') contents.pop();
+
+        const ctx = buildWarehouseContextForCopilot(questionText, ctxMode);
+        contents.push({ role: 'user', parts: [{ text: `${ctx}\n\nسؤال الموظف (${currentUser?.display_name || 'موظف'}): ${questionText}` }] });
+        return contents;
+    };
+
+    try {
+        let replyContent = '';
+        try {
+            replyContent = await callGeminiGeneralSafe({
+                systemInstruction: sysPrompt,
+                contentsHistory: buildContents('normal'),
+                jsonMode: false
+            });
+        } catch (firstErr) {
+            if (firstErr?.fatal || firstErr?.tag === 'QUOTA_ZERO' || firstErr?.tag === 'QUOTA_DAILY') {
+                throw firstErr;
+            }
+            // إعادة محاولة واحدة بسياق خفيف جداً لتجاوز قيود التوكنز في الدقيقة (TPM)
+            replyContent = await callGeminiGeneralSafe({
+                systemInstruction: sysPrompt,
+                contentsHistory: buildContents('slim'),
+                jsonMode: false
+            });
+        }
+
+        const aiMsg = {
+            id: genCopilotMsgId('AI'),
+            role: 'ai',
+            sender_name: 'مساعد المخزن الذكي',
+            sender_username: 'ai-copilot',
+            sender_role: 'نظام',
+            content: replyContent,
+            reply_to_id: userMsgId,
+            metadata: { real_ai: true, model: cp22b_cachedModel },
+            created_at: new Date().toISOString()
+        };
+
+        copilotTypingEl?.classList.add('hidden');
+        copilotBusy = false;
+        if (copilotSendBtn) copilotSendBtn.disabled = false;
+
+        await persistCopilotMessage(aiMsg);
+        logAudit('مساعد AI', {
+            source: 'مساعد المخزن الذكي',
+            details: `رد AI حقيقي (${cp22b_cachedModel || 'gemini'}) على سؤال: "${String(questionText).slice(0, 120)}"`
+        });
+    } catch (err) {
+        copilotTypingEl?.classList.add('hidden');
+        copilotBusy = false;
+        if (copilotSendBtn) copilotSendBtn.disabled = false;
+
+        const msg = String(err?.message || err || 'خطأ غير معروف');
+        let arabicExplain = msg;
+        if (err?.tag === 'QUOTA_ZERO') {
+            arabicExplain = `الحد المسموح (limit: 0) لهذا المفتاح/الموديل يساوي صفراً — الانتظار لن يحل المشكلة. استبدله بمفتاح جديد من Google AI Studio (يبدأ بـ AIzaSy...) أو فعّل الفوترة للمشروع.\n\nالرسالة الأصلية: ${msg}`;
+        } else if (err?.tag === 'QUOTA_DAILY') {
+            arabicExplain = `تم استنفاد الحد اليومي للطلبات لهذا المفتاح (الانتظار 5 دقائق لن يحلها — يتجدد تلقائياً باليوم التالي أو باستبدال المفتاح).\n\nالرسالة الأصلية: ${msg}`;
+        } else if (err?.tag === 'QUOTA_EXCEEDED') {
+            arabicExplain = `تجاوز حد الطلبات أو التوكنز لكل الموديلات التي جُرّبت.\n\nالرسالة الأصلية: ${msg}`;
+        }
+
+        cp22b_showNoticeInChat(
+            'تعذّر الحصول على رد من الذكاء الاصطناعي',
+            arabicExplain,
+            true,
+            questionText,
+            err?.details || cp22d_lastAttemptReport
+        );
+    }
+};
+
+cp22b_updateStatusUI();
+
+// ==========================================
+// 22-E. نسخ أرقام الشحنات فقط من داخل الرسائل (مفرد أو الكل)
+//       + تعديل وإعادة إرسال الأسئلة + منع تكرار جمع وزن/حجم الطرود الشقيقة
+//       + إخفاء تحذير صيغة AQ عند نجاح الاتصال + ضبط ارتفاع مربع الكتابة
+// ==========================================
+
+function cp22e_buildShipmentLookups() {
+    const pkgMap = new Map();
+    const trkSet = new Set();
+    const allItems = [
+        ...(Array.isArray(shipments) ? shipments : []),
+        ...(Array.isArray(archive) ? archive : [])
+    ];
+    allItems.forEach(item => {
+        if (!item) return;
+        const pkg = String(item.pkg_code || '').trim().toUpperCase();
+        const trk = String(item.tracking_number || '').trim().toUpperCase();
+        if (pkg) pkgMap.set(pkg, item);
+        if (trk) trkSet.add(trk);
+    });
+    return { pkgMap, trkSet };
+}
+
+function cp22e_isShipmentCode(token, lookups = null) {
+    const t = String(token || '').trim().toUpperCase();
+    if (!t || t.length < 5 || /\s/.test(t)) return false;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return false; // تجاهل التواريخ
+    if (/^\d+\.\d+$/.test(t)) return false;          // تجاهل الأوزان/الأحجام العشرية
+    if (lookups) {
+        if (lookups.pkgMap.has(t) || lookups.trkSet.has(t)) return true;
+    }
+    if (/-PKG-\d+$/i.test(t)) return true;
+    if (/^[A-Z0-9]{2,}-\d{2}-\d{2}-[A-Z0-9]{6,}/i.test(t)) return true;
+    if (/^\d{8,22}$/.test(t)) return true;
+    if (/^(UNKNOWN|RETURN)-[A-Z0-9\-]+$/i.test(t)) return true;
+    return false;
+}
+
+function cp22e_extractShipmentCodes(text) {
+    const raw = String(text || '');
+    const lookups = cp22e_buildShipmentLookups();
+    const found = [];
+    const seen = new Set();
+
+    const pushCode = (candidate) => {
+        const clean = String(candidate || '').trim().replace(/^[,.;:()\[\]]+|[,.;:()\[\]]+$/g, '');
+        if (!cp22e_isShipmentCode(clean, lookups)) return;
+        const up = clean.toUpperCase();
+        if (seen.has(up)) return;
+        seen.add(up);
+        found.push(clean);
+    };
+
+    // 1. جميع الرموز داخل علامات الكود `...`
+    const btRegex = /`([^`\n]+)`/g;
+    let m;
+    while ((m = btRegex.exec(raw)) !== null) {
+        pushCode(m[1]);
+    }
+
+    // 2. التقاط أي رموز PKG أو أرقام تتبع طويلة حتى لو كتبها الـ AI بدون علامات كود
+    const pkgRegex = /\b[A-Z0-9]+(?:-[A-Z0-9]+)*-PKG-\d+\b/gi;
+    while ((m = pkgRegex.exec(raw)) !== null) {
+        pushCode(m[0]);
+    }
+    const longNumRegex = /\b\d{10,20}\b/g;
+    while ((m = longNumRegex.exec(raw)) !== null) {
+        pushCode(m[0]);
+    }
+
+    // 3. استخراج أرقام التتبع الرئيسية الفريدة فقط
+    const mainTrackings = [];
+    const seenMain = new Set();
+    found.forEach(code => {
+        const up = code.toUpperCase();
+        let mainTrk = '';
+        const matchedItem = lookups.pkgMap.get(up);
+        if (matchedItem && matchedItem.tracking_number) {
+            mainTrk = String(matchedItem.tracking_number).trim();
+        } else if (/-PKG-\d+$/i.test(code)) {
+            mainTrk = code.replace(/-PKG-\d+$/i, '');
+        } else {
+            mainTrk = code;
+        }
+        const mainUp = mainTrk.toUpperCase();
+        if (mainTrk && !seenMain.has(mainUp)) {
+            seenMain.add(mainUp);
+            mainTrackings.push(mainTrk);
+        }
+    });
+
+    return { pkgCodes: found, mainTrackings };
+}
+
+function cp22e_flashCopied(el, tempText = '✓ نُسخ') {
+    const orig = el.dataset.origLabel || el.textContent;
+    el.dataset.origLabel = orig;
+    el.classList.add('copied');
+    el.textContent = tempText;
+    setTimeout(() => {
+        el.classList.remove('copied');
+        el.textContent = orig;
+    }, 1250);
+}
+
+// تحديث مؤشر الحالة لإخفاء تحذير صيغة AQ طالما أن موديل AI يعمل بنجاح
+cp22b_updateStatusUI = function() {
+    const sub = document.getElementById('copilot-subtitle');
+    if (!sub) return;
+    const key = getGeminiApiKeySafe();
+    if (key) {
+        const modelPart = cp22b_cachedModel ? ` • ${cp22b_cachedModel}` : '';
+        const showAqWarn = key.startsWith('AQ.') && !cp22b_cachedModel;
+        sub.textContent = `🟢 AI متصل (${key.slice(0, 4)}...${key.slice(-4)}${modelPart})${showAqWarn ? ' ⚠️ صيغة AQ' : ''}`;
+        sub.style.color = showAqWarn ? '#fde68a' : '#bbf7d0';
+    } else {
+        sub.textContent = '🔴 لم يُكتشف مفتاح Gemini API — ألصقه من الإعدادات أو من رسالة التنبيه';
+        sub.style.color = '#fecaca';
+    }
+};
+
+// تنسيق رموز الشحنات داخل الرسالة لتصبح قابلة للنسخ الفردي بنقرة واحدة
+formatCopilotRichText = function(raw) {
+    const lookups = cp22e_buildShipmentLookups();
+    let s = escHtml(String(raw || ''));
+    s = s.replace(/^(\s*)[*-]\s+/gm, '$1• ');
+    s = s.replace(/`([^`\n]+)`/g, (_, inner) => {
+        const rawCandidate = inner
+            .replace(/&amp;/g, '&').replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+        if (cp22e_isShipmentCode(rawCandidate, lookups)) {
+            return `<code dir="ltr" class="cp-code-copy" data-cp-code="${inner}" title="اضغط لنسخ هذا الرقم فقط">${inner}</code>`;
+        }
+        return `<code dir="ltr">${inner}</code>`;
+    });
+    s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+    return s;
+};
+
+// إعادة رسم الرسائل مع أزرار (نسخ أرقام الطرود فقط / نسخ التتبع الرئيسي / تعديل السؤال)
+renderCopilotMessages = function() {
+    if (!copilotMessagesEl) return;
+    if (!copilotMessages.length) {
+        copilotMessagesEl.innerHTML = `
+            <div class="empty-msg" style="padding:26px 14px;">
+                <div style="font-size:2rem;margin-bottom:6px;">🤖</div>
+                <strong>أهلاً بك في مساعد المخزن الذكي!</strong>
+                <div class="subtitle" style="margin-top:6px;">المحادثة مشتركة وتظهر لكل الموظفين المخوّلين. اضغط أحد الأسئلة السريعة بالأعلى أو اكتب سؤالك عن أي طرد أو عميل.</div>
+            </div>
+        `;
+        return;
+    }
+
+    const sorted = [...copilotMessages].sort((a, b) =>
+        new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()
+    );
+
+    copilotMessagesEl.innerHTML = sorted.map(msg => {
+        const isAi = msg.role === 'ai';
+        const isMine = !isAi && currentUser && msg.sender_username && msg.sender_username === currentUser.username;
+        const timeStr = msg.created_at
+            ? new Date(msg.created_at).toLocaleTimeString('ar-IQ', { hour: '2-digit', minute: '2-digit' })
+            : '';
+
+        let footerHtml = '';
+        if (isAi) {
+            const { pkgCodes, mainTrackings } = cp22e_extractShipmentCodes(msg.content);
+            const showMainBtn = mainTrackings.length > 0 &&
+                (mainTrackings.length !== pkgCodes.length || mainTrackings[0] !== pkgCodes[0]);
+            footerHtml = `
+                <div class="cp-msg-foot">
+                    ${pkgCodes.length ? `<button type="button" class="cp-copy-btn cp-copy-codes" data-cp-copy-codes="${escHtml(msg.id)}">📦 نسخ أرقام الشحنات فقط (${pkgCodes.length})</button>` : ''}
+                    ${showMainBtn ? `<button type="button" class="cp-copy-btn cp-copy-trks" data-cp-copy-trks="${escHtml(msg.id)}">🏷️ نسخ التتبع الرئيسي (${mainTrackings.length})</button>` : ''}
+                    <button type="button" class="cp-copy-btn" data-cp-copy="${escHtml(msg.id)}">📋 نسخ النص كاملاً</button>
+                </div>
+            `;
+        } else {
+            footerHtml = `
+                <div class="cp-msg-foot" style="border-top:none;padding-top:2px;margin-top:2px;">
+                    <button type="button" class="cp-copy-btn cp-edit-btn" data-cp-edit-user="${escHtml(msg.id)}" title="وضع السؤال في مربع الكتابة لتعديله وإعادة إرساله">✏️ تعديل</button>
+                </div>
+            `;
+        }
+
+        return `
+            <div class="cp-msg ${isAi ? 'ai' : 'user'} ${isMine ? 'mine' : ''}">
+                <div class="cp-msg-head">
+                    <span>${isAi ? '🤖 مساعد المخزن الذكي (AI)' : `👤 ${escHtml(msg.sender_name || 'موظف')}${msg.sender_role === 'مدير' ? ' ★' : ''}`}</span>
+                    <small>${escHtml(timeStr)}</small>
+                </div>
+                <div class="cp-msg-body">${formatCopilotRichText(msg.content)}</div>
+                ${footerHtml}
+            </div>
+        `;
+    }).join('');
+
+    copilotMessagesEl.scrollTop = copilotMessagesEl.scrollHeight;
+};
+
+// مستمع موحّد للنسخ الفردي ونسخ أرقام الشحنات فقط وتعديل السؤال
+copilotMessagesEl?.addEventListener('click', async (e) => {
+    const codeEl = e.target.closest('code[data-cp-code]');
+    if (codeEl) {
+        const val = codeEl.dataset.cpCode || '';
+        const ok = await copyTextReliable(val);
+        if (ok) {
+            cp22e_flashCopied(codeEl, `✓ ${val}`);
+            showToast(`تم نسخ الرقم فقط: ${val}`, 'success');
+        }
+        return;
+    }
+
+    const codesBtn = e.target.closest('button[data-cp-copy-codes]');
+    if (codesBtn) {
+        const msg = copilotMessages.find(m => m.id === codesBtn.dataset.cpCopyCodes);
+        if (!msg) return;
+        const { pkgCodes } = cp22e_extractShipmentCodes(msg.content);
+        if (!pkgCodes.length) return;
+        const ok = await copyTextReliable(pkgCodes.join('\n'));
+        if (ok) {
+            cp22e_flashCopied(codesBtn, `✓ تم نسخ ${pkgCodes.length} رقم`);
+            showToast(`تم نسخ ${pkgCodes.length} رقم شحنة فقط (كل رقم بسطر)!`, 'success');
+        }
+        return;
+    }
+
+    const trksBtn = e.target.closest('button[data-cp-copy-trks]');
+    if (trksBtn) {
+        const msg = copilotMessages.find(m => m.id === trksBtn.dataset.cpCopyTrks);
+        if (!msg) return;
+        const { mainTrackings } = cp22e_extractShipmentCodes(msg.content);
+        if (!mainTrackings.length) return;
+        const ok = await copyTextReliable(mainTrackings.join('\n'));
+        if (ok) {
+            cp22e_flashCopied(trksBtn, `✓ تم نسخ ${mainTrackings.length} تتبع`);
+            showToast(`تم نسخ ${mainTrackings.length} رقم تتبع رئيسي فقط!`, 'success');
+        }
+        return;
+    }
+
+    const editBtn = e.target.closest('button[data-cp-edit-user]');
+    if (editBtn) {
+        const msg = copilotMessages.find(m => m.id === editBtn.dataset.cpEditUser);
+        if (!msg || !copilotInput) return;
+        copilotInput.value = msg.content || '';
+        copilotInput.style.height = 'auto';
+        const nextH = Math.min(130, Math.max(46, copilotInput.scrollHeight));
+        copilotInput.style.height = nextH + 'px';
+        copilotInput.style.overflowY = copilotInput.scrollHeight > 130 ? 'auto' : 'hidden';
+        copilotInput.focus();
+        showToast('تم وضع السؤال في مربع الكتابة — عدّله وأرسله', 'success');
+    }
+});
+
+// ضبط ارتفاع مربع الكتابة ومنع ظهور شريط التمرير قبل الحاجة
+copilotInput?.addEventListener('input', () => {
+    copilotInput.style.height = 'auto';
+    const sh = copilotInput.scrollHeight;
+    copilotInput.style.height = Math.min(130, Math.max(46, sh)) + 'px';
+    copilotInput.style.overflowY = sh > 130 ? 'auto' : 'hidden';
+});
+
+// منع الـ AI من مضاعفة وزن/حجم الطرود التابعة لنفس رقم التتبع الرئيسي
+const _prevBuildCtx22e = buildWarehouseContextForCopilot;
+buildWarehouseContextForCopilot = function(questionText = '', mode = 'normal') {
+    const baseCtx = _prevBuildCtx22e(questionText, mode);
+    const rule = 'تنبيه مهم جداً عند الحساب: إذا تكررت عدة طرود (-PKG-01، -PKG-02...) لنفس رقم التتبع الرئيسي، فإن الوزن والـ CBM المسجّلين على كل طرد هما إجمالي الشحنة الواحدة — لا تضرب أو تجمع وزن/حجم طرود نفس التتبع أبداً، بل احسب وزن وحجم كل رقم تتبع رئيسي مرة واحدة فقط.\n';
+    return rule + baseCtx;
+};
+
+// إعادة رسم المحادثة الحالية وتحديث الشريط العلوي فوراً
+cp22b_updateStatusUI();
+renderCopilotMessages();
+
+// ==========================================
+// 22-F. إظهار "رداً على: اسم الموظف" فوق رد الـ AI + إشعار عائم عند وصول رسالة جديدة
+// ==========================================
+renderCopilotMessages = function() {
+    if (!copilotMessagesEl) return;
+    if (!copilotMessages.length) {
+        copilotMessagesEl.innerHTML = `
+            <div class="empty-msg" style="padding:26px 14px;">
+                <div style="font-size:2rem;margin-bottom:6px;">🤖</div>
+                <strong>أهلاً بك في مساعد المخزن الذكي!</strong>
+                <div class="subtitle" style="margin-top:6px;">المحادثة مشتركة وتظهر لكل الموظفين المخوّلين. اضغط أحد الأسئلة السريعة بالأعلى أو اكتب سؤالك عن أي طرد أو عميل.</div>
+            </div>
+        `;
+        return;
+    }
+
+    const sorted = [...copilotMessages].sort((a, b) =>
+        new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()
+    );
+    const msgById = new Map(sorted.map(m => [m.id, m]));
+
+    copilotMessagesEl.innerHTML = sorted.map((msg, idx) => {
+        const isAi = msg.role === 'ai';
+        const isMine = !isAi && currentUser && msg.sender_username && msg.sender_username === currentUser.username;
+        const timeStr = msg.created_at
+            ? new Date(msg.created_at).toLocaleTimeString('ar-IQ', { hour: '2-digit', minute: '2-digit' })
+            : '';
+
+        let askedBy = '';
+        if (isAi) {
+            if (msg.reply_to_id && msgById.has(msg.reply_to_id)) {
+                askedBy = msgById.get(msg.reply_to_id)?.sender_name || '';
+            } else {
+                for (let j = idx - 1; j >= 0; j--) {
+                    if (sorted[j].role === 'user' && sorted[j].sender_name) {
+                        askedBy = sorted[j].sender_name;
+                        break;
+                    }
+                }
+            }
+        }
+
+        const headerLabel = isAi
+            ? `🤖 مساعد المخزن الذكي (AI)${askedBy ? ` <span style="background:rgba(99,102,241,0.14);color:#3730a3;padding:1px 7px;border-radius:10px;font-size:0.68rem;margin-right:4px;">رداً على: ${escHtml(askedBy)}</span>` : ''}`
+            : `👤 ${escHtml(msg.sender_name || 'موظف')}${msg.sender_role === 'مدير' ? ' ★' : ''}${isMine ? ' (أنت)' : ''}`;
+
+        let footerHtml = '';
+        if (isAi) {
+            const { pkgCodes, mainTrackings } = cp22e_extractShipmentCodes(msg.content);
+            const showMainBtn = mainTrackings.length > 0 &&
+                (mainTrackings.length !== pkgCodes.length || mainTrackings[0] !== pkgCodes[0]);
+            footerHtml = `
+                <div class="cp-msg-foot">
+                    ${pkgCodes.length ? `<button type="button" class="cp-copy-btn cp-copy-codes" data-cp-copy-codes="${escHtml(msg.id)}">📦 نسخ أرقام الشحنات فقط (${pkgCodes.length})</button>` : ''}
+                    ${showMainBtn ? `<button type="button" class="cp-copy-btn cp-copy-trks" data-cp-copy-trks="${escHtml(msg.id)}">🏷️ نسخ التتبع الرئيسي (${mainTrackings.length})</button>` : ''}
+                    <button type="button" class="cp-copy-btn" data-cp-copy="${escHtml(msg.id)}">📋 نسخ النص كاملاً</button>
+                </div>
+            `;
+        } else {
+            footerHtml = `
+                <div class="cp-msg-foot" style="border-top:none;padding-top:2px;margin-top:2px;">
+                    <button type="button" class="cp-copy-btn cp-edit-btn" data-cp-edit-user="${escHtml(msg.id)}" title="وضع السؤال في مربع الكتابة لتعديله وإعادة إرساله">✏️ تعديل</button>
+                </div>
+            `;
+        }
+
+        return `
+            <div class="cp-msg ${isAi ? 'ai' : 'user'} ${isMine ? 'mine' : ''}">
+                <div class="cp-msg-head">
+                    <span>${headerLabel}</span>
+                    <small>${escHtml(timeStr)}</small>
+                </div>
+                <div class="cp-msg-body">${formatCopilotRichText(msg.content)}</div>
+                ${footerHtml}
+            </div>
+        `;
+    }).join('');
+
+    copilotMessagesEl.scrollTop = copilotMessagesEl.scrollHeight;
+};
+
+const _prevUpsert22f = upsertCopilotMessage;
+upsertCopilotMessage = function(msg, isIncomingLive = false) {
+    const existed = Boolean(msg?.id && copilotMessages.some(m => m.id === msg.id));
+    _prevUpsert22f(msg, isIncomingLive);
+
+    if (!existed && isIncomingLive && msg?.role === 'user' && hasPerm('use_ai_copilot')) {
+        const isMine = currentUser && msg.sender_username && msg.sender_username === currentUser.username;
+        if (!isMine && copilotPanel?.classList.contains('hidden')) {
+            const rawText = String(msg.content || '').trim();
+            const preview = rawText.length > 45 ? `${rawText.slice(0, 45)}...` : rawText;
+            showToast(`💬 ${msg.sender_name || 'موظف'} كتب في مساعد AI: "${preview}"`);
+        }
+    }
+};
+
+renderCopilotMessages();
+
+// ==========================================
+// 22-G. حصر حذف محادثة مساعد AI بحساب المالك فقط (تحقق PIN + منع الحذف من المتصفح)
+// ==========================================
+const COPILOT_OWNER_USERNAMES = ['admin']; // ضع هنا اسم المستخدم الخاص بك بالضبط (مطابق لـ SQL)
+
+function isCopilotOwner(user) {
+    if (!user || !user.is_admin) return false;
+    const uname = String(user.username || '').trim().toLowerCase();
+    return COPILOT_OWNER_USERNAMES.some(u => String(u || '').trim().toLowerCase() === uname);
+}
+
+// إخفاء زر الحذف عن كل الموظفين وحتى أي مدير آخر غير حسابك
+const _prevApplyPerms22g = applyCopilotPermissionUI;
+applyCopilotPermissionUI = function() {
+    _prevApplyPerms22g();
+    const clearBtn = document.getElementById('copilot-clear-btn');
+    if (clearBtn) {
+        clearBtn.classList.toggle('hidden', !isCopilotOwner(currentUser));
+    }
+};
+
+// نافذة صغيرة لتأكيد الحذف عبر رمز PIN الخاص بك
+function cp22g_openOwnerPinModal() {
+    return new Promise((resolve) => {
+        let overlay = document.getElementById('cp22g-pin-modal');
+        if (overlay) overlay.remove();
+
+        overlay = document.createElement('div');
+        overlay.id = 'cp22g-pin-modal';
+        overlay.className = 'modal dialog-overlay';
+        overlay.innerHTML = `
+            <div class="dialog-card glass">
+                <div class="dialog-icon danger">🗑️</div>
+                <h3 class="dialog-title">مسح المحادثة (للمالك فقط)</h3>
+                <p class="dialog-message">سيتم مسح جميع رسائل مساعد المخزن الذكي عند كل الموظفين. أدخل رمز الـ PIN الخاص بك للتأكيد:</p>
+                <form id="cp22g-pin-form" style="width:100%;display:flex;flex-direction:column;gap:10px;">
+                    <div class="dialog-input-wrap">
+                        <input type="password" id="cp22g-pin-input" placeholder="أدخل رمز الـ PIN" autocomplete="current-password" required>
+                    </div>
+                    <div class="dialog-actions">
+                        <button type="button" class="btn btn-secondary" id="cp22g-cancel-btn">إلغاء</button>
+                        <button type="submit" class="btn btn-danger" id="cp22g-confirm-btn">تأكيد المسح</button>
+                    </div>
+                </form>
+            </div>
+        `;
+        document.body.appendChild(overlay);
+
+        const pinInput = overlay.querySelector('#cp22g-pin-input');
+        const closeWith = (val) => {
+            window.removeEventListener('keydown', onKey);
+            overlay.remove();
+            resolve(val);
+        };
+        const onKey = (ev) => {
+            if (ev.key === 'Escape') {
+                ev.stopPropagation();
+                closeWith(null);
+            }
+        };
+
+        window.addEventListener('keydown', onKey, true);
+        overlay.querySelector('#cp22g-cancel-btn')?.addEventListener('click', () => closeWith(null));
+        overlay.addEventListener('click', (ev) => { if (ev.target === overlay) closeWith(null); });
+        overlay.querySelector('#cp22g-pin-form')?.addEventListener('submit', (ev) => {
+            ev.preventDefault();
+            closeWith(String(pinInput?.value || '').trim());
+        });
+
+        setTimeout(() => pinInput?.focus(), 60);
+    });
+}
+
+// اعتراض زر المسح بالطور الأسبق (capture) لمنع تنفيذ دالة المسح القديمة غير المحمية
+document.addEventListener('click', async (e) => {
+    const clearBtn = e.target.closest('#copilot-clear-btn');
+    if (!clearBtn) return;
+
+    e.preventDefault();
+    e.stopImmediatePropagation();
+
+    if (!isCopilotOwner(currentUser)) {
+        showToast('غير مصرح — حذف المحادثة مخصص لصاحب النظام فقط.', 'error');
+        return;
+    }
+
+    const pin = await cp22g_openOwnerPinModal();
+    if (!pin) return;
+
+    if (!copilotTableReady) {
+        showToast('شغّل كود SQL الخاص بجدول copilot_messages ودالة الحماية أولاً.', 'warning');
+        return;
+    }
+
+    const { data, error } = await supabaseClient.rpc('clear_copilot_messages_owner', {
+        p_username: currentUser.username,
+        p_pin: pin
+    });
+
+    if (error) {
+        showToast(`تعذر المسح من قاعدة البيانات: ${error.message}`, 'error');
+        return;
+    }
+    if (!data?.ok) {
+        showToast(data?.error || 'غير مصرح أو رمز PIN غير صحيح.', 'error');
+        return;
+    }
+
+    copilotMessages = [];
+    saveCopilotFallbackLocal();
+    renderCopilotMessages();
+
+    if (copilotChannel) {
+        copilotChannel.send({ type: 'broadcast', event: 'clear_all', payload: {} }).catch(() => {});
+    }
+    logAudit('مساعد AI', {
+        source: 'مساعد المخزن الذكي',
+        details: `مسح كامل سجل المحادثة المشتركة بواسطة المالك (${currentUser.display_name || currentUser.username})`
+    });
+    showToast('تم مسح المحادثة بالكامل بنجاح.', 'success');
+}, true);
+
+// حماية البث المباشر: عند وصول إشارة clear_all يعاد جلب البيانات من القاعدة بدلاً من المسح الأعمى
+if (copilotChannel && typeof supabaseClient !== 'undefined' && supabaseClient) {
+    try { supabaseClient.removeChannel(copilotChannel); } catch (_) {}
+    copilotChannel = null;
+}
+
+setupCopilotRealtime = function() {
+    if (copilotChannel || typeof supabaseClient === 'undefined' || !supabaseClient) return;
+    copilotChannel = supabaseClient.channel('warehouse-copilot-live-v2', {
+        config: { broadcast: { self: false } }
+    });
+    copilotChannel
+        .on('broadcast', { event: 'new_msg' }, ({ payload }) => {
+            if (payload && payload.id) upsertCopilotMessage(payload, true);
+        })
+        .on('broadcast', { event: 'clear_all' }, () => {
+            fetchCopilotMessages();
+        })
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'copilot_messages' }, ({ new: row }) => {
+            if (row && row.id) upsertCopilotMessage(row, true);
+        })
+        .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'copilot_messages' }, () => {
+            fetchCopilotMessages();
+        })
+        .subscribe();
+};
+
+if (typeof currentUser !== 'undefined' && currentUser) {
+    applyCopilotPermissionUI();
+    setupCopilotRealtime();
+}
+
+// ==========================================
+// 22-G. حصر حذف محادثة مساعد AI بحسابات المالك فقط (محدّث بأسماء الجدول وعمود pin_code)
+// ==========================================
+const cp22g_v2_owners = ['admin', 'yousif_home', 'yousif_phone'];
+
+function cp22g_v2_isOwner(user) {
+    if (!user) return false;
+    const uname = String(user.username || '').trim().toLowerCase();
+    return cp22g_v2_owners.includes(uname);
+}
+
+if (typeof isCopilotOwner === 'function') {
+    isCopilotOwner = cp22g_v2_isOwner;
+}
+
+if (typeof applyCopilotPermissionUI === 'function') {
+    const _prevApplyPerms22gV2 = applyCopilotPermissionUI;
+    applyCopilotPermissionUI = function() {
+        _prevApplyPerms22gV2();
+        const clearBtn = document.getElementById('copilot-clear-btn');
+        if (clearBtn) {
+            clearBtn.classList.toggle('hidden', !cp22g_v2_isOwner(currentUser));
+        }
+    };
+}
+
+function cp22g_v2_openOwnerPinModal() {
+    return new Promise((resolve) => {
+        let overlay = document.getElementById('cp22g-pin-modal');
+        if (overlay) overlay.remove();
+
+        overlay = document.createElement('div');
+        overlay.id = 'cp22g-pin-modal';
+        overlay.className = 'modal dialog-overlay';
+        overlay.innerHTML = `
+            <div class="dialog-card glass">
+                <div class="dialog-icon danger">🗑️</div>
+                <h3 class="dialog-title">مسح المحادثة (للمالك فقط)</h3>
+                <p class="dialog-message">سيتم مسح جميع رسائل مساعد المخزن الذكي عند كل الموظفين. أدخل رمز الـ PIN الخاص بك للتأكيد:</p>
+                <form id="cp22g-pin-form" style="width:100%;display:flex;flex-direction:column;gap:10px;">
+                    <div class="dialog-input-wrap">
+                        <input type="password" id="cp22g-pin-input" placeholder="أدخل رمز الـ PIN" autocomplete="current-password" required>
+                    </div>
+                    <div class="dialog-actions">
+                        <button type="button" class="btn btn-secondary" id="cp22g-cancel-btn">إلغاء</button>
+                        <button type="submit" class="btn btn-danger" id="cp22g-confirm-btn">تأكيد المسح</button>
+                    </div>
+                </form>
+            </div>
+        `;
+        document.body.appendChild(overlay);
+
+        const pinInput = overlay.querySelector('#cp22g-pin-input');
+        const closeWith = (val) => {
+            window.removeEventListener('keydown', onKey, true);
+            overlay.remove();
+            resolve(val);
+        };
+        const onKey = (ev) => {
+            if (ev.key === 'Escape') {
+                ev.stopPropagation();
+                closeWith(null);
+            }
+        };
+
+        window.addEventListener('keydown', onKey, true);
+        overlay.querySelector('#cp22g-cancel-btn')?.addEventListener('click', () => closeWith(null));
+        overlay.addEventListener('click', (ev) => { if (ev.target === overlay) closeWith(null); });
+        overlay.querySelector('#cp22g-pin-form')?.addEventListener('submit', (ev) => {
+            ev.preventDefault();
+            closeWith(String(pinInput?.value || '').trim());
+        });
+
+        setTimeout(() => pinInput?.focus(), 60);
+    });
+}
+
+document.addEventListener('click', async (e) => {
+    const clearBtn = e.target.closest('#copilot-clear-btn');
+    if (!clearBtn) return;
+
+    e.preventDefault();
+    e.stopImmediatePropagation();
+
+    if (!cp22g_v2_isOwner(currentUser)) {
+        showToast('غير مصرح — حذف المحادثة مخصص لصاحب النظام فقط.', 'error');
+        return;
+    }
+
+    const pin = await cp22g_v2_openOwnerPinModal();
+    if (!pin) return;
+
+    if (typeof copilotTableReady !== 'undefined' && !copilotTableReady) {
+        showToast('شغّل كود SQL الخاص بجدول copilot_messages ودالة الحماية أولاً.', 'warning');
+        return;
+    }
+
+    const { data, error } = await supabaseClient.rpc('clear_copilot_messages_owner', {
+        p_username: currentUser.username,
+        p_pin: pin
+    });
+
+    if (error) {
+        showToast(`تعذر المسح من قاعدة البيانات: ${error.message}`, 'error');
+        return;
+    }
+    if (!data?.ok) {
+        showToast(data?.error || 'غير مصرح أو رمز PIN غير صحيح.', 'error');
+        return;
+    }
+
+    if (typeof copilotMessages !== 'undefined') copilotMessages = [];
+    if (typeof saveCopilotFallbackLocal === 'function') saveCopilotFallbackLocal();
+    if (typeof renderCopilotMessages === 'function') renderCopilotMessages();
+
+    if (typeof copilotChannel !== 'undefined' && copilotChannel) {
+        copilotChannel.send({ type: 'broadcast', event: 'clear_all', payload: {} }).catch(() => {});
+    }
+    if (typeof logAudit === 'function') {
+        logAudit('مساعد AI', {
+            source: 'مساعد المخزن الذكي',
+            details: `مسح كامل سجل المحادثة المشتركة بواسطة المالك (${currentUser.display_name || currentUser.username})`
+        });
+    }
+    showToast('تم مسح المحادثة بالكامل بنجاح.', 'success');
+}, true);
+
+if (typeof copilotChannel !== 'undefined' && copilotChannel && typeof supabaseClient !== 'undefined' && supabaseClient) {
+    try { supabaseClient.removeChannel(copilotChannel); } catch (_) {}
+    copilotChannel = null;
+}
+
+if (typeof setupCopilotRealtime === 'function') {
+    setupCopilotRealtime = function() {
+        if (copilotChannel || typeof supabaseClient === 'undefined' || !supabaseClient) return;
+        copilotChannel = supabaseClient.channel('warehouse-copilot-live-v2', {
+            config: { broadcast: { self: false } }
+        });
+        copilotChannel
+            .on('broadcast', { event: 'new_msg' }, ({ payload }) => {
+                if (payload && payload.id) upsertCopilotMessage(payload, true);
+            })
+            .on('broadcast', { event: 'clear_all' }, () => {
+                fetchCopilotMessages();
+            })
+            .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'copilot_messages' }, ({ new: row }) => {
+                if (row && row.id) upsertCopilotMessage(row, true);
+            })
+            .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'copilot_messages' }, () => {
+                fetchCopilotMessages();
+            })
+            .subscribe();
+    };
+}
+
+if (typeof currentUser !== 'undefined' && currentUser) {
+    if (typeof applyCopilotPermissionUI === 'function') applyCopilotPermissionUI();
+    if (typeof setupCopilotRealtime === 'function') setupCopilotRealtime();
+}
+
+
 buildEnvironment();
 buildRacks();
 fetchAllData();

@@ -152,6 +152,10 @@
                         <span class="sb-label"><span class="sb-ico">🚨</span>وضع الطوارئ (فحص شامل)</span>
                         <span class="pill-emergency">عميق</span>
                     </button>
+                    <button class="side-btn side-btn-copilot hidden" id="open-copilot-btn">
+                        <span class="sb-label"><span class="sb-ico">🤖</span>مساعد المخزن الذكي (AI)</span>
+                        <span class="pill-count hidden" id="copilot-unread-badge">0</span>
+                    </button>
                     <button class="side-btn side-btn-deliver-ai" id="open-ai-deliver-btn">
                         <span class="sb-label"><span class="sb-ico">⚡</span>تسليم بالستيكر (AI)</span>
                     </button>
@@ -361,7 +365,7 @@
             </div>
             <div id="ai-status" class="ai-status"></div>
 
-            <!-- نموذج الإضافة اليدوية مع إرفاق صورة حقيقية للطرد -->
+            <!-- نموذج الإضافة اليدوية مع إرفاق صورة حقيقية للطرد وفحص الحالة الاختياري -->
             <div class="manual-panel hidden" id="drawer-manual-box">
                 <form id="manual-add-form" class="manual-form">
                     <input type="text" id="m-tracking" placeholder="رقم التتبع (مطلوب)" required>
@@ -385,6 +389,17 @@
                         <input type="file" id="m-photo-input" accept="image/*" hidden>
                         <small id="m-photo-status">لم يتم اختيار صورة</small>
                     </label>
+                    <!-- فحص حالة الكرتون تلقائياً بالرؤية الذكية (اختياري) -->
+                    <div class="damage-check-panel span-2" id="m-damage-panel">
+                        <div class="damage-check-head">
+                            <label class="damage-check-toggle">
+                                <input type="checkbox" id="m-damage-check-toggle" checked>
+                                <span>🛡️ فحص حالة الكرتون تلقائياً بالذكاء الاصطناعي وتوثيقها بالملاحظات</span>
+                            </label>
+                            <button type="button" class="btn-damage-run hidden" id="m-damage-check-btn">🔍 فحص الآن</button>
+                        </div>
+                        <div id="m-damage-check-result" class="damage-result-box hidden"></div>
+                    </div>
                     <button type="submit" class="btn btn-success span-2">حفظ الشحنة في الطابق</button>
                 </form>
             </div>
@@ -674,7 +689,7 @@
         </div>
     </div>
 
-    <!-- نافذة تعديل بيانات الشحنة العصرية -->
+    <!-- نافذة تعديل بيانات الشحنة العصرية (مع فحص حالة الكرتون الاختياري) -->
     <div id="edit-shipment-modal" class="modal hidden">
         <div class="modal-content edit-modal-card glass">
             <div class="edit-modal-header">
@@ -758,6 +773,17 @@
                         <input type="file" id="edit-photo-input" accept="image/*" hidden>
                         <small id="edit-photo-status">لا توجد صورة جديدة</small>
                     </label>
+                    <!-- فحص حالة الكرتون تلقائياً بالرؤية الذكية (اختياري) -->
+                    <div class="damage-check-panel span-2" id="edit-damage-panel">
+                        <div class="damage-check-head">
+                            <label class="damage-check-toggle">
+                                <input type="checkbox" id="edit-damage-check-toggle" checked>
+                                <span>🛡️ فحص حالة الكرتون تلقائياً بالذكاء الاصطناعي وتوثيقها في سجل الملاحظات</span>
+                            </label>
+                            <button type="button" class="btn-damage-run hidden" id="edit-damage-check-btn">🔍 فحص الآن</button>
+                        </div>
+                        <div id="edit-damage-check-result" class="damage-result-box hidden"></div>
+                    </div>
                 </div>
 
                 <div class="edit-modal-footer">
@@ -813,6 +839,8 @@
                     <option value="استرجاع">استرجاع</option>
                     <option value="حذف">حذف</option>
                     <option value="ملاحظة">ملاحظة موثّقة</option>
+                    <option value="فحص تلف">فحص حالة الكرتون (AI)</option>
+                    <option value="مساعد AI">مساعد المخزن AI</option>
                     <option value="فشل فحص">فشل فحص / إدخال</option>
                     <option value="حذف من الفاشلة">حذف من الفاشلة</option>
                     <option value="فحص طوارئ">فحص طوارئ</option>
@@ -893,7 +921,7 @@
             <div class="modal-body">
                 <div class="storage-card">
                     <div class="storage-card-header">
-                        <strong>قاعدة بيانات Supabase (الخطة المجانية 500 MB)</strong>
+                        <strong>قاعدة البيانات السحابية (الخطة المجانية 500 MB)</strong>
                         <span class="badge" id="db-usage-percent">0%</span>
                     </div>
                     <div class="progress-track">
@@ -956,6 +984,66 @@
     </div>
 
     <!-- =========================================================================
+         مساعد المخزن الذكي (AI Warehouse Copilot — محادثة مشتركة داخل النظام بصلاحية)
+         ========================================================================= -->
+    <button type="button" id="copilot-fab" class="copilot-fab hidden" title="مساعد المخزن الذكي (AI) — محادثة مشتركة للفريق">
+        <span class="copilot-fab-ico">🤖</span>
+        <span class="copilot-fab-badge hidden" id="copilot-fab-badge">0</span>
+    </button>
+
+    <section id="copilot-panel" class="copilot-panel glass hidden" aria-label="مساعد المخزن الذكي">
+        <div class="copilot-header">
+            <div class="copilot-header-info">
+                <div class="copilot-avatar-ico">🤖</div>
+                <div>
+                    <div class="copilot-title-row">
+                        <strong>مساعد المخزن الذكي</strong>
+                        <span class="copilot-shared-pill">مشتركة للجميع</span>
+                    </div>
+                    <small id="copilot-subtitle">يقرأ بيانات المخزن الفعلية ويجيب بالعربي / العراقي</small>
+                </div>
+            </div>
+            <div class="copilot-header-actions">
+                <button type="button" class="icon-btn-sm" id="copilot-expand-btn" title="توسيع / تصغير المحادثة">⤢</button>
+                <button type="button" class="icon-btn-sm" id="copilot-refresh-btn" title="تحديث المحادثة">↻</button>
+                <button type="button" class="icon-btn-sm hidden" id="copilot-clear-btn" title="مسح المحادثة (للمدير فقط)">🗑️</button>
+                <button type="button" class="close-btn" id="close-copilot-btn" title="إغلاق">✕</button>
+            </div>
+        </div>
+
+        <div class="copilot-quick-chips" id="copilot-quick-chips">
+            <button type="button" class="cp-chip" data-cp-prompt="شنو الطرود البحرية الي حجمها فوق 0.2 CBM؟">🚢 بحري فوق 0.2 CBM</button>
+            <button type="button" class="cp-chip" data-cp-prompt="منو أكثر عميل عنده طرود متأخرة؟">⏰ أكثر عميل متأخر</button>
+            <button type="button" class="cp-chip" data-cp-prompt="صغلي رسالة تذكير لطيفة لعميل صارله شهر ما مستلم">💬 رسالة تذكير لطيفة</button>
+            <button type="button" class="cp-chip" data-cp-prompt="اعطني ملخص سريع لوضع المخزن اليوم والرفوف الفارغة">📊 ملخص المخزن اليوم</button>
+            <button type="button" class="cp-chip" data-cp-prompt="شنو الطرود الي بيها تناقضات أو وزنها/حجمها صفر؟">⚠️ الطرود المتناقضة</button>
+        </div>
+
+        <div class="copilot-messages" id="copilot-messages">
+            <div class="empty-msg">جاري تحميل المحادثة...</div>
+        </div>
+
+        <div class="copilot-typing hidden" id="copilot-typing">
+            <span class="cp-dot"></span><span class="cp-dot"></span><span class="cp-dot"></span>
+            <small>المساعد يقرأ بيانات المخزن ويجهّز الإجابة...</small>
+        </div>
+
+        <form class="copilot-form" id="copilot-form">
+            <div class="copilot-mode-bar">
+                <label class="copilot-ai-toggle">
+                    <input type="checkbox" id="copilot-ask-ai-cb" checked>
+                    <span>🤖 رد تلقائي من المساعد الذكي (يظهر للجميع)</span>
+                </label>
+                <small id="copilot-storage-hint" class="copilot-storage-hint"></small>
+            </div>
+            <div class="copilot-input-row">
+                <textarea id="copilot-input" rows="1" placeholder="اسأل المساعد عن أي شحنة، عميل، أو اطلب صياغة رسالة... (Enter للإرسال)"></textarea>
+                <button type="submit" class="copilot-send-btn" id="copilot-send-btn" title="إرسال">➤</button>
+            </div>
+        </form>
+    </section>
+
+    <!-- =========================================================================
          النوافذ ذات الأولوية القصوى (الطوارئ -> التفاصيل الدقيقة -> الصور -> التأكيد)
          ========================================================================= -->
 
@@ -996,7 +1084,7 @@
                             </label>
                             <label class="emg-opt-chip">
                                 <input type="checkbox" id="emg-opt-livedb" checked>
-                                <span>استعلام مباشر من قاعدة بيانات Supabase</span>
+                                <span>استعلام مباشر من قاعدة البيانات</span>
                             </label>
                             <label class="emg-opt-chip">
                                 <input type="checkbox" id="emg-opt-3dsweep" checked>
