@@ -73,8 +73,9 @@
             <button type="button" id="clear-search-btn" title="مسح البحث">✕</button>
         </div>
 
-        <!-- الوضع الليلي + المتواجدون الآن + حساب الموظف الحالي -->
+        <!-- زر الطوارئ السريع + الوضع الليلي + المتواجدون الآن + حساب الموظف الحالي -->
         <div class="hud-right-group">
+            <button type="button" class="emergency-top-btn" id="header-emergency-btn" title="وضع الطوارئ — فحص شامل لكل مكان في المستودع">🚨 طوارئ</button>
             <button class="theme-toggle-btn" id="theme-toggle-btn" title="تبديل الوضع الليلي / النهاري">🌙</button>
             <button class="presence-pill" id="open-presence-btn" title="المتواجدون الآن ونشاطهم المباشر">
                 <span class="live-dot"></span>
@@ -147,6 +148,10 @@
             <div class="sidebar-section">
                 <div class="sidebar-title">العمليات السريعة والذكاء</div>
                 <div class="sidebar-nav">
+                    <button class="side-btn side-btn-emergency" id="open-emergency-btn">
+                        <span class="sb-label"><span class="sb-ico">🚨</span>وضع الطوارئ (فحص شامل)</span>
+                        <span class="pill-emergency">عميق</span>
+                    </button>
                     <button class="side-btn side-btn-deliver-ai" id="open-ai-deliver-btn">
                         <span class="sb-label"><span class="sb-ico">⚡</span>تسليم بالستيكر (AI)</span>
                     </button>
@@ -810,6 +815,7 @@
                     <option value="ملاحظة">ملاحظة موثّقة</option>
                     <option value="فشل فحص">فشل فحص / إدخال</option>
                     <option value="حذف من الفاشلة">حذف من الفاشلة</option>
+                    <option value="فحص طوارئ">فحص طوارئ</option>
                     <option value="إدارة موظفين">إدارة موظفين وصلاحيات</option>
                     <option value="إعدادات">إعدادات النظام</option>
                     <option value="شخصية">تخصيص شخصية</option>
@@ -950,8 +956,150 @@
     </div>
 
     <!-- =========================================================================
-         النوافذ ذات الأولوية القصوى (موضوعة في آخر الصفحة لتظهر دائماً فوق سجل الحركات والأرشيف)
+         النوافذ ذات الأولوية القصوى (الطوارئ -> التفاصيل الدقيقة -> الصور -> التأكيد)
          ========================================================================= -->
+
+    <!-- نافذة وضع الطوارئ (الفحص الجنائي الشامل لكل مكان في المستودع) -->
+    <div id="emergency-modal" class="modal modal-emergency-layer hidden">
+        <div class="modal-content modal-xlarge emergency-modal-card glass">
+            <div class="modal-header emergency-header">
+                <div class="emergency-title-wrap">
+                    <div class="emergency-siren-icon" id="emg-siren-icon">🚨</div>
+                    <div>
+                        <h2>وضع الطوارئ — الفحص الشامل لجميع أماكن المستودع</h2>
+                        <span class="subtitle">مسح عميق ومتدرّج لكل رف وطابق، الأرشيف، سجل الحركات، الشحنات الفاشلة، وقاعدة البيانات الحية</span>
+                    </div>
+                </div>
+                <div class="header-actions">
+                    <button type="button" class="btn btn-secondary" id="emg-sound-btn" title="تفعيل أو كتم صوت التنبيه">🔊</button>
+                    <button type="button" class="btn btn-secondary hidden" id="emg-copy-report-btn">📋 نسخ التقرير</button>
+                    <button type="button" class="btn btn-danger hidden" id="emg-print-report-btn">🖨️ طباعة PDF</button>
+                    <button type="button" class="close-btn" id="close-emergency-modal">✕</button>
+                </div>
+            </div>
+
+            <div class="modal-body emergency-body">
+                <!-- لوحة إدخال الشحنة المفقودة وخيارات الفحص -->
+                <div class="emg-input-panel" id="emg-input-panel">
+                    <form id="emg-search-form" class="emg-form">
+                        <div class="emg-input-row">
+                            <input type="text" id="emg-query-input" placeholder="أدخل رقم التتبع الرئيسي، رمز الطرد (PKG)، كود العميل، الاسم، أو جزءاً من الرقم..." autocomplete="off" required>
+                            <button type="submit" class="btn emg-start-btn" id="emg-start-btn">🚨 بدء الفحص الشامل الآن</button>
+                            <button type="button" class="btn btn-secondary hidden" id="emg-stop-btn">⏹ إيقاف</button>
+                            <button type="button" class="btn btn-primary hidden" id="emg-reset-btn">🔄 فحص جديد</button>
+                        </div>
+
+                        <div class="emg-options-row">
+                            <label class="emg-opt-chip">
+                                <input type="checkbox" id="emg-opt-fuzzy" checked>
+                                <span>كشف الأخطاء الإملائية وتشابه الأرقام (0/O, 1/I)</span>
+                            </label>
+                            <label class="emg-opt-chip">
+                                <input type="checkbox" id="emg-opt-livedb" checked>
+                                <span>استعلام مباشر من قاعدة بيانات Supabase</span>
+                            </label>
+                            <label class="emg-opt-chip">
+                                <input type="checkbox" id="emg-opt-3dsweep" checked>
+                                <span>إضاءة الرفوف على المجسم 3D أثناء المسح</span>
+                            </label>
+                            <div class="emg-speed-wrap">
+                                <label for="emg-scan-speed">سرعة المسح:</label>
+                                <select id="emg-scan-speed">
+                                    <option value="normal" selected>طبيعي دقيق (~7-10 ثوانٍ)</option>
+                                    <option value="deep">معمّق بطيء (~13-16 ثانية)</option>
+                                    <option value="fast">سريع (~3-4 ثوانٍ)</option>
+                                </select>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="emg-quick-hint" class="emg-quick-hint hidden"></div>
+                </div>
+
+                <!-- لوحة الفحص الحي المتدرج (تأخذ وقتها وتعرض كل خطوة) -->
+                <div class="emg-progress-panel hidden" id="emg-progress-panel">
+                    <div class="emg-status-head">
+                        <div class="emg-status-left">
+                            <span class="emg-radar-dot" id="emg-radar-dot"></span>
+                            <strong id="emg-status-label">جاري تهيئة بروتوكول الفحص الشامل...</strong>
+                        </div>
+                        <div class="emg-status-meta">
+                            <span class="emg-timer-pill" id="emg-timer">00:00</span>
+                            <strong class="emg-pct-text" id="emg-pct-text">0%</strong>
+                        </div>
+                    </div>
+
+                    <div class="emg-progress-track">
+                        <div class="emg-progress-fill" id="emg-progress-bar" style="width: 0%"></div>
+                    </div>
+
+                    <!-- عدّادات المسح الفورية -->
+                    <div class="emg-live-counters">
+                        <div class="emg-counter"><span>الرفوف المفحوصة</span><strong id="emg-cnt-shelves">0 / 0</strong></div>
+                        <div class="emg-counter"><span>الأرشيف</span><strong id="emg-cnt-archive">0</strong></div>
+                        <div class="emg-counter"><span>سجل الحركات</span><strong id="emg-cnt-audit">0</strong></div>
+                        <div class="emg-counter"><span>الفاشلة</span><strong id="emg-cnt-failed">0</strong></div>
+                        <div class="emg-counter"><span>السيرفر المباشر</span><strong id="emg-cnt-livedb">—</strong></div>
+                        <div class="emg-counter found"><span>النتائج المكتشفة</span><strong id="emg-cnt-found">0</strong></div>
+                    </div>
+
+                    <!-- مراحل الفحص الست -->
+                    <div class="emg-stages-grid" id="emg-stages-grid">
+                        <div class="emg-stage-card" data-stage="shelves">
+                            <span class="emg-stage-ico">⏳</span>
+                            <div><strong>1. جميع الرفوف والطوابق</strong><small>بانتظار البدء</small></div>
+                        </div>
+                        <div class="emg-stage-card" data-stage="special">
+                            <span class="emg-stage-ico">⏳</span>
+                            <div><strong>2. الراجعة وغير المعلومة</strong><small>بانتظار البدء</small></div>
+                        </div>
+                        <div class="emg-stage-card" data-stage="archive">
+                            <span class="emg-stage-ico">⏳</span>
+                            <div><strong>3. أرشيف المُسلّمة</strong><small>بانتظار البدء</small></div>
+                        </div>
+                        <div class="emg-stage-card" data-stage="audit">
+                            <span class="emg-stage-ico">⏳</span>
+                            <div><strong>4. سجل الحركات (قبل ← بعد)</strong><small>بانتظار البدء</small></div>
+                        </div>
+                        <div class="emg-stage-card" data-stage="failed">
+                            <span class="emg-stage-ico">⏳</span>
+                            <div><strong>5. قائمة الشحنات الفاشلة</strong><small>بانتظار البدء</small></div>
+                        </div>
+                        <div class="emg-stage-card" data-stage="livedb">
+                            <span class="emg-stage-ico">⏳</span>
+                            <div><strong>6. قاعدة البيانات + الشبيهات</strong><small>بانتظار البدء</small></div>
+                        </div>
+                    </div>
+
+                    <!-- شبكة الرفوف المرئية أثناء المسح -->
+                    <div class="emg-matrix-wrap">
+                        <div class="emg-matrix-title">
+                            <span>🗺️ خريطة فحص الطوابق المباشرة</span>
+                            <div class="emg-matrix-legend">
+                                <span><i class="emg-leg wait"></i> منتظر</span>
+                                <span><i class="emg-leg scan"></i> يفحص الآن</span>
+                                <span><i class="emg-leg clear"></i> خالٍ</span>
+                                <span><i class="emg-leg hit"></i> تم العثور!</span>
+                            </div>
+                        </div>
+                        <div class="emg-shelf-matrix" id="emg-shelf-matrix"></div>
+                    </div>
+
+                    <!-- سجل خطوات الفحص الحي -->
+                    <details class="emg-log-details" open>
+                        <summary>📡 سجل خطوات الفحص المباشر</summary>
+                        <div class="emg-live-log" id="emg-live-log"></div>
+                    </details>
+                </div>
+
+                <!-- لوحة النتائج النهائية والتقرير المفصّل -->
+                <div class="emg-results-panel hidden" id="emg-results-panel">
+                    <div class="emg-verdict-banner" id="emg-verdict-banner"></div>
+                    <div class="emg-summary-kpis" id="emg-summary-kpis"></div>
+                    <div class="emg-results-sections" id="emg-results-sections"></div>
+                </div>
+            </div>
+        </div>
+    </div>
 
     <!-- نافذة التفاصيل الدقيقة والملف الجنائي الشامل للشحنة أو الحركة -->
     <div id="forensic-modal" class="modal modal-top-layer hidden">

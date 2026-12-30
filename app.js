@@ -8954,6 +8954,1724 @@ if (_oldRestoreInput) {
     });
 }
 
+// ==========================================
+// 20. وضع الطوارئ — الفحص الجنائي الشامل لجميع أماكن المستودع
+//     (الرفوف + الراجعة وغير المعلومة + الأرشيف + سجل الحركات قبل/بعد
+//      + الشحنات الفاشلة + الاستعلام المباشر من Supabase + كشف الأخطاء الإملائية
+//      + إضاءة المسح على المجسم 3D + تقرير PDF ونسخ كامل)
+// ==========================================
+
+const emergencyModal = document.getElementById('emergency-modal');
+const emgSirenIcon = document.getElementById('emg-siren-icon');
+const emgSoundBtn = document.getElementById('emg-sound-btn');
+const emgCopyReportBtn = document.getElementById('emg-copy-report-btn');
+const emgPrintReportBtn = document.getElementById('emg-print-report-btn');
+const emgSearchForm = document.getElementById('emg-search-form');
+const emgQueryInput = document.getElementById('emg-query-input');
+const emgStartBtn = document.getElementById('emg-start-btn');
+const emgStopBtn = document.getElementById('emg-stop-btn');
+const emgResetBtn = document.getElementById('emg-reset-btn');
+const emgQuickHint = document.getElementById('emg-quick-hint');
+const emgProgressPanel = document.getElementById('emg-progress-panel');
+const emgRadarDot = document.getElementById('emg-radar-dot');
+const emgStatusLabel = document.getElementById('emg-status-label');
+const emgTimerEl = document.getElementById('emg-timer');
+const emgPctText = document.getElementById('emg-pct-text');
+const emgProgressBar = document.getElementById('emg-progress-bar');
+const emgShelfMatrix = document.getElementById('emg-shelf-matrix');
+const emgLiveLog = document.getElementById('emg-live-log');
+const emgResultsPanel = document.getElementById('emg-results-panel');
+const emgVerdictBanner = document.getElementById('emg-verdict-banner');
+const emgSummaryKpis = document.getElementById('emg-summary-kpis');
+const emgResultsSections = document.getElementById('emg-results-sections');
+
+let emgSoundEnabled = localStorage.getItem('wh_emg_sound') !== '0';
+let emgRunToken = 0;
+let emgIsRunning = false;
+let emgTimerInterval = null;
+let emgScanStartTime = 0;
+let emgSweepGroup = null;
+let emgSweepBeacon = null;
+let emgLastReportText = '';
+let emgLastResultData = null;
+let emgLastAuditHits = [];
+
+function updateEmgSoundIcon() {
+    if (!emgSoundBtn) return;
+    emgSoundBtn.textContent = emgSoundEnabled ? '🔊' : '🔇';
+    emgSoundBtn.title = emgSoundEnabled ? 'كتم صوت الفحص' : 'تفعيل صوت الفحص';
+}
+updateEmgSoundIcon();
+
+emgSoundBtn?.addEventListener('click', () => {
+    emgSoundEnabled = !emgSoundEnabled;
+    localStorage.setItem('wh_emg_sound', emgSoundEnabled ? '1' : '0');
+    updateEmgSoundIcon();
+});
+
+function playEmgTone(freq = 640, duration = 0.08, type = 'sine', gainVal = 0.05) {
+    if (!emgSoundEnabled) return;
+    try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        if (!window._emgAudioCtx) window._emgAudioCtx = new AudioCtx();
+        const ctx = window._emgAudioCtx;
+        if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = type;
+        osc.frequency.value = freq;
+        gain.gain.value = gainVal;
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + duration);
+    } catch (_) {}
+}
+
+// تطبيع النصوص والأرقام (الأرقام العربية/الفارسية + تشابه O/0 و I/1)
+function emgNormalizeDigits(str) {
+    return String(str ?? '')
+        .replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+        .replace(/[۰-۹]/g, d => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
+}
+
+function emgCleanCompact(str) {
+    return emgNormalizeDigits(str).toUpperCase().replace(/[\s\-_\/\.]+/g, '');
+}
+
+function emgConfusableKey(str) {
+    return emgCleanCompact(str)
+        .replace(/[OQ]/g, '0')
+        .replace(/[IL]/g, '1')
+        .replace(/Z/g, '2')
+        .replace(/S/g, '5')
+        .replace(/B/g, '8');
+}
+
+function emgLevenshtein(a, b) {
+    const m = a.length;
+    const n = b.length;
+    if (Math.abs(m - n) > 2) return 99;
+    const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+    for (let i = 0; i <= m; i++) dp[i][0] = i;
+    for (let j = 0; j <= n; j++) dp[0][j] = j;
+    for (let i = 1; i <= m; i++) {
+        for (let j = 1; j <= n; j++) {
+            const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+            dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+        }
+    }
+    return dp[m][n];
+}
+
+// فحص درجة التطابق لأي سجل شحنة (مباشر أو قريب/شبيه)
+function emgEvaluateShipmentMatch(item, rawQuery, allowFuzzy) {
+    if (!item || !rawQuery) return null;
+    const qNorm = emgNormalizeDigits(rawQuery).trim().toLowerCase();
+    const qCompact = emgCleanCompact(rawQuery);
+    const qConf = emgConfusableKey(rawQuery);
+
+    const trk = String(item.tracking_number || '');
+    const pkg = String(item.pkg_code || '');
+    const ccode = String(item.client_code || '');
+    const cname = String(item.client_name || '');
+    const notes = String(item.notes || '');
+    const aiRaw = item.ai_raw_data && typeof item.ai_raw_data === 'object' ? JSON.stringify(item.ai_raw_data) : '';
+    const caseNotesTxt = Array.isArray(item.case_notes)
+        ? item.case_notes.map(n => `${n.text || ''} ${n.author || ''}`).join(' ')
+        : '';
+
+    const exactPairs = [
+        { lbl: 'رقم التتبع الرئيسي', val: trk },
+        { lbl: 'رمز الطرد (PKG)', val: pkg },
+        { lbl: 'كود العميل', val: ccode },
+        { lbl: 'اسم العميل', val: cname }
+    ];
+
+    for (const p of exactPairs) {
+        if (!p.val) continue;
+        if (emgNormalizeDigits(p.val).trim().toLowerCase() === qNorm) {
+            return { type: 'exact', score: 100, reason: `تطابق تام في ${p.lbl}` };
+        }
+    }
+
+    for (const p of exactPairs) {
+        if (!p.val) continue;
+        if (emgNormalizeDigits(p.val).toLowerCase().includes(qNorm) || (qCompact.length >= 3 && emgCleanCompact(p.val).includes(qCompact))) {
+            return { type: 'exact', score: 92, reason: `تطابق جزئي في ${p.lbl}` };
+        }
+    }
+
+    if (emgNormalizeDigits(notes).toLowerCase().includes(qNorm)) {
+        return { type: 'exact', score: 86, reason: 'وُجد داخل الملاحظات' };
+    }
+    if (emgNormalizeDigits(caseNotesTxt).toLowerCase().includes(qNorm)) {
+        return { type: 'exact', score: 86, reason: 'وُجد داخل سجل الملاحظات المتسلسل' };
+    }
+    if (aiRaw && emgNormalizeDigits(aiRaw).toLowerCase().includes(qNorm)) {
+        return { type: 'exact', score: 85, reason: 'وُجد في قراءة الـ AI الأصلية (قبل التعديل)' };
+    }
+
+    if (!allowFuzzy || qCompact.length < 4) return null;
+
+    // 1) تشابه الحروف والأرقام الملتبسة (0/O, 1/I/L, 5/S...)
+    const codeFields = [
+        { lbl: 'رقم التتبع', val: trk },
+        { lbl: 'رمز الطرد (PKG)', val: pkg },
+        { lbl: 'كود العميل', val: ccode }
+    ];
+    for (const f of codeFields) {
+        if (!f.val) continue;
+        const fConf = emgConfusableKey(f.val);
+        if (fConf === qConf || (qConf.length >= 5 && fConf.includes(qConf))) {
+            return { type: 'fuzzy', score: 78, reason: `تشابه أرقام/حروف (مثل 0/O أو 1/I) في ${f.lbl}` };
+        }
+    }
+
+    // 2) فرق حرف أو حرفين (خطأ إملائي / مسح AI ناقص)
+    for (const f of codeFields) {
+        if (!f.val) continue;
+        const fComp = emgCleanCompact(f.val);
+        if (fComp.length < 4) continue;
+        const dist = emgLevenshtein(qCompact, fComp);
+        if (dist === 1) return { type: 'fuzzy', score: 74, reason: `فرق حرف/رقم واحد فقط عن ${f.lbl}` };
+        if (dist === 2 && qCompact.length >= 7) return { type: 'fuzzy', score: 66, reason: `فرق حرفين/رقمين عن ${f.lbl}` };
+    }
+
+    // 3) تطابق آخر 5 أو 6 خانات من رقم تتبع طويل
+    if (qCompact.length >= 5) {
+        const tail = qCompact.slice(-Math.min(6, qCompact.length));
+        for (const f of codeFields) {
+            if (!f.val) continue;
+            const fComp = emgCleanCompact(f.val);
+            if (fComp.length >= 6 && fComp.endsWith(tail)) {
+                return { type: 'fuzzy', score: 68, reason: `تطابق آخر خانات الرقم مع ${f.lbl}` };
+            }
+        }
+    }
+
+    return null;
+}
+
+// فحص سجل الحركات بعمق (بما في ذلك لقطات قبل/بعد والتغييرات)
+function emgEvaluateAuditMatch(log, rawQuery, allowFuzzy) {
+    if (!log || !rawQuery) return null;
+    const qNorm = emgNormalizeDigits(rawQuery).trim().toLowerCase();
+    const qCompact = emgCleanCompact(rawQuery);
+    const m = extractAuditMeta(log);
+
+    const directFields = [
+        log.tracking_number, log.pkg_code, log.client_code, log.client_name,
+        log.from_shelf, log.to_shelf, log.details, m.opId, m.actor
+    ].filter(Boolean).join(' ');
+
+    if (emgNormalizeDigits(directFields).toLowerCase().includes(qNorm)) {
+        return { reason: 'تطابق في بيانات الحركة الأساسية' };
+    }
+    if (qCompact.length >= 4 && emgCleanCompact(directFields).includes(qCompact)) {
+        return { reason: 'تطابق بعد تجاهل المسافات والشرطات' };
+    }
+
+    // البحث داخل اللقطات السابقة واللاحقة والـ diff
+    const deepJson = JSON.stringify({ b: m.before, a: m.after, d: m.diff, s: m.snapshot, e: m.extra });
+    if (emgNormalizeDigits(deepJson).toLowerCase().includes(qNorm)) {
+        return { reason: 'وُجد في لقطة ما قبل/بعد التعديل (Snapshot/Diff)' };
+    }
+    if (allowFuzzy && qCompact.length >= 6) {
+        const keyCodes = [log.tracking_number, log.pkg_code].filter(Boolean);
+        for (const kc of keyCodes) {
+            const dist = emgLevenshtein(qCompact, emgCleanCompact(kc));
+            if (dist <= 1) return { reason: 'رقم قريب (فرق خانة واحدة) في سجل الحركات' };
+        }
+    }
+    return null;
+}
+
+// مسح الألوان على المجسم 3D أثناء فحص الطوارئ
+function emgClear3DSweep() {
+    if (emgSweepGroup) {
+        scene.remove(emgSweepGroup);
+        emgSweepGroup = null;
+    }
+    emgSweepBeacon = null;
+}
+
+function emgInit3DSweep() {
+    emgClear3DSweep();
+    emgSweepGroup = new THREE.Group();
+    emgSweepBeacon = new THREE.Mesh(
+        new THREE.BoxGeometry(1.55, 0.72, 1.05),
+        new THREE.MeshBasicMaterial({
+            color: 0xf59e0b,
+            transparent: true,
+            opacity: 0.42,
+            wireframe: false,
+            depthWrite: false
+        })
+    );
+    emgSweepBeacon.visible = false;
+    emgSweepGroup.add(emgSweepBeacon);
+    scene.add(emgSweepGroup);
+}
+
+function emgMove3DSweepToShelf(shelfId, isHit = false) {
+    if (!emgSweepGroup || !emgSweepBeacon) return;
+    const pos = getShelfWorldPositionSafe(shelfId);
+    if (!pos) return;
+    emgSweepBeacon.position.set(pos.x, pos.y + 0.15, pos.z);
+    emgSweepBeacon.visible = true;
+    if (isHit) {
+        const hitMarker = new THREE.Mesh(
+            new THREE.SphereGeometry(0.24, 14, 14),
+            new THREE.MeshStandardMaterial({
+                color: 0x22c55e, emissive: 0x16a34a, emissiveIntensity: 0.9
+            })
+        );
+        hitMarker.position.set(pos.x, pos.y + 0.5, pos.z);
+        emgSweepGroup.add(hitMarker);
+    }
+}
+
+// دوال تحديث واجهة الفحص الحي
+function emgAddLog(text, cls = '') {
+    if (!emgLiveLog) return;
+    const now = new Date();
+    const stamp = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+    const line = document.createElement('div');
+    line.className = `emg-log-line ${cls}`;
+    line.innerHTML = `<small>${stamp}</small><span>${escHtml(text)}</span>`;
+    emgLiveLog.appendChild(line);
+    emgLiveLog.scrollTop = emgLiveLog.scrollHeight;
+}
+
+function emgSetStage(stageKey, state, subText) {
+    const card = document.querySelector(`.emg-stage-card[data-stage="${stageKey}"]`);
+    if (!card) return;
+    card.classList.remove('active', 'done-clear', 'done-hit');
+    const ico = card.querySelector('.emg-stage-ico');
+    const sm = card.querySelector('small');
+    if (state === 'active') {
+        card.classList.add('active');
+        if (ico) ico.textContent = '🔄';
+    } else if (state === 'hit') {
+        card.classList.add('done-hit');
+        if (ico) ico.textContent = '✅';
+    } else if (state === 'clear') {
+        card.classList.add('done-clear');
+        if (ico) ico.textContent = '✓';
+    } else {
+        if (ico) ico.textContent = '⏳';
+    }
+    if (sm && subText !== undefined) sm.textContent = subText;
+}
+
+function emgSetProgress(pct, label) {
+    const safePct = Math.max(0, Math.min(100, Math.round(pct)));
+    if (emgProgressBar) emgProgressBar.style.width = `${safePct}%`;
+    if (emgPctText) emgPctText.textContent = `${safePct}%`;
+    if (label && emgStatusLabel) emgStatusLabel.textContent = label;
+}
+
+function emgStartTimer() {
+    emgStopTimer();
+    emgScanStartTime = Date.now();
+    emgTimerInterval = setInterval(() => {
+        const sec = Math.floor((Date.now() - emgScanStartTime) / 1000);
+        const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+        const ss = String(sec % 60).padStart(2, '0');
+        if (emgTimerEl) emgTimerEl.textContent = `${mm}:${ss}`;
+    }, 250);
+}
+
+function emgStopTimer() {
+    if (emgTimerInterval) {
+        clearInterval(emgTimerInterval);
+        emgTimerInterval = null;
+    }
+}
+
+function emgBuildShelfMatrix() {
+    if (!emgShelfMatrix) return;
+    emgShelfMatrix.innerHTML = '';
+    ALL_SHELVES.forEach(sh => {
+        const tile = document.createElement('div');
+        tile.className = 'emg-tile';
+        tile.dataset.emgTile = sh;
+        tile.textContent = sh;
+        emgShelfMatrix.appendChild(tile);
+    });
+}
+
+function emgResetUI() {
+    emgRunToken++;
+    emgIsRunning = false;
+    emgStopTimer();
+    emgClear3DSweep();
+    emgSirenIcon?.classList.remove('scanning');
+    emgRadarDot?.classList.remove('done-ok', 'done-miss');
+    emgStartBtn?.classList.remove('hidden');
+    emgStopBtn?.classList.add('hidden');
+    emgResetBtn?.classList.add('hidden');
+    emgCopyReportBtn?.classList.add('hidden');
+    emgPrintReportBtn?.classList.add('hidden');
+    emgProgressPanel?.classList.add('hidden');
+    emgResultsPanel?.classList.add('hidden');
+    emgQueryInput.disabled = false;
+    emgQueryInput.focus();
+}
+
+function openEmergencyModal(prefill = '') {
+    emergencyModal.classList.remove('hidden');
+    const q = prefill || (searchInput?.value || '').trim();
+    if (!emgIsRunning && q && !ALL_SHELVES.map(x => x.toLowerCase()).includes(q.toLowerCase())) {
+        emgQueryInput.value = q;
+        if (emgQuickHint) {
+            emgQuickHint.textContent = `💡 تم نسخ عبارة البحث الحالية "${q}" تلقائياً — يمكنك تعديلها أو الضغط مباشرةً على بدء الفحص الشامل.`;
+            emgQuickHint.classList.remove('hidden');
+        }
+    } else if (emgQuickHint) {
+        emgQuickHint.classList.add('hidden');
+    }
+    if (!emgIsRunning) emgQueryInput.focus();
+}
+
+document.getElementById('open-emergency-btn')?.addEventListener('click', () => openEmergencyModal());
+document.getElementById('header-emergency-btn')?.addEventListener('click', () => openEmergencyModal());
+
+document.getElementById('close-emergency-modal')?.addEventListener('click', () => {
+    emgRunToken++;
+    emgIsRunning = false;
+    emgStopTimer();
+    emgClear3DSweep();
+    emgSirenIcon?.classList.remove('scanning');
+    emergencyModal.classList.add('hidden');
+});
+
+emgStopBtn?.addEventListener('click', () => {
+    emgRunToken++;
+    emgIsRunning = false;
+    emgStopTimer();
+    emgSirenIcon?.classList.remove('scanning');
+    emgStartBtn?.classList.remove('hidden');
+    emgStopBtn?.classList.add('hidden');
+    emgResetBtn?.classList.remove('hidden');
+    emgQueryInput.disabled = false;
+    emgSetProgress(parseInt(emgPctText.textContent, 10) || 0, '⏹ تم إيقاف الفحص يدوياً قبل اكتماله.');
+    emgAddLog('تم إيقاف الفحص بناءً على طلب المستخدم.', 'warn');
+});
+
+emgResetBtn?.addEventListener('click', () => emgResetUI());
+
+// بناء بطاقة عرض نتيجة الشحنة داخل الطوارئ
+function emgRenderShipmentCard(item, badgeLabel, badgeCls = 'badge-success', extraNote = '') {
+    const isArch = item.status === 'delivered';
+    const deliveredBy = isArch && typeof getDeliveredByActor === 'function' ? getDeliveredByActor(item) : null;
+    const room = shelfRegistry.get(item.shelf_id)?.room || '-';
+    const copyBtn = typeof buildCopyTrkBtnHtml === 'function' ? buildCopyTrkBtnHtml(item.tracking_number) : '';
+
+    return `
+        <div class="shipment-card ${isArch ? '' : 'search-match'}">
+            <div class="shipment-top-row">
+                <div class="shipment-code">${escHtml(item.pkg_code || item.tracking_number)}</div>
+                <span class="${badgeCls}">${escHtml(badgeLabel)}</span>
+                ${extraNote ? `<span class="emg-match-reason">${escHtml(extraNote)}</span>` : ''}
+                ${copyBtn}
+                <button type="button" class="btn-forensic" data-forensic-ship="${item.id}">🔍 التفاصيل الدقيقة</button>
+            </div>
+            <div class="shipment-client">${escHtml(item.client_name || 'بدون اسم')} ${item.client_code ? `(${escHtml(item.client_code)})` : ''}</div>
+            <div class="shipment-specs">
+                <span class="spec-chip" dir="ltr">تتبع: ${escHtml(item.tracking_number || '-')}</span>
+                <span class="spec-chip">${isArch ? `كان في طابق: ${escHtml(item.shelf_id || '-')}` : `الطابق: ${escHtml(item.shelf_id || '-')} (${escHtml(room)})`}</span>
+                <span class="spec-chip">${Number(item.weight_kg || 0)} kg</span>
+                <span class="spec-chip">${Number(item.cbm || 0)} CBM</span>
+                <span class="spec-chip">طرد ${escHtml(item.pkg_sequence || '1/1')}</span>
+                <span class="spec-chip">${escHtml(item.packaging_type || 'كيس')}</span>
+                ${deliveredBy ? `<span class="badge-actor">👤 سُلّمت بواسطة: ${escHtml(deliveredBy)}</span>` : ''}
+            </div>
+            ${item.notes ? `<div class="shipment-meta">ملاحظة: ${escHtml(item.notes)}</div>` : ''}
+            <div class="shipment-meta">تاريخ الإدخال: ${formatDateExact(item.created_at)}${isArch ? ` | تاريخ التسليم: ${formatDateExact(item.delivered_at)}` : ''}</div>
+            <div class="shipment-actions">
+                ${!isArch && item.shelf_id ? `<button type="button" class="btn btn-primary" data-emg-jump-shelf="${escHtml(item.shelf_id)}" data-emg-jump-trk="${escHtml(item.pkg_code || item.tracking_number)}">📍 فتح الطابق وتحديدها 3D</button>` : ''}
+                ${isArch ? `<button type="button" class="btn btn-secondary" data-emg-open-archive="${escHtml(item.pkg_code || item.tracking_number)}">📁 عرض في الأرشيف</button>` : ''}
+                <button type="button" class="btn btn-whatsapp" data-emg-wa="${item.id}">واتساب</button>
+            </div>
+        </div>
+    `;
+}
+
+// تشغيل بروتوكول الفحص الشامل
+async function runEmergencyDeepScan(rawQuery) {
+    const query = String(rawQuery || '').trim();
+    if (!query) return;
+
+    const myToken = ++emgRunToken;
+    const isAlive = () => myToken === emgRunToken;
+
+    const allowFuzzy = document.getElementById('emg-opt-fuzzy')?.checked !== false;
+    const useLiveDb = document.getElementById('emg-opt-livedb')?.checked !== false;
+    const use3dSweep = document.getElementById('emg-opt-3dsweep')?.checked !== false;
+    const speedMode = document.getElementById('emg-scan-speed')?.value || 'normal';
+
+    const timing = speedMode === 'fast'
+        ? { shelf: 26, stage: 300, step: 150 }
+        : speedMode === 'deep'
+            ? { shelf: 140, stage: 950, step: 500 }
+            : { shelf: 78, stage: 620, step: 320 };
+
+    emgIsRunning = true;
+    emgQueryInput.disabled = true;
+    emgStartBtn?.classList.add('hidden');
+    emgStopBtn?.classList.remove('hidden');
+    emgResetBtn?.classList.add('hidden');
+    emgCopyReportBtn?.classList.add('hidden');
+    emgPrintReportBtn?.classList.add('hidden');
+    emgResultsPanel?.classList.add('hidden');
+    emgProgressPanel?.classList.remove('hidden');
+    emgSirenIcon?.classList.add('scanning');
+    emgRadarDot?.classList.remove('done-ok', 'done-miss');
+    emgLiveLog.innerHTML = '';
+
+    // تصفير المراحل والعدّادات
+    ['shelves', 'special', 'archive', 'audit', 'failed', 'livedb'].forEach(k => emgSetStage(k, 'wait', 'بانتظار البدء'));
+    document.getElementById('emg-cnt-shelves').textContent = `0 / ${ALL_SHELVES.length}`;
+    document.getElementById('emg-cnt-archive').textContent = '0';
+    document.getElementById('emg-cnt-audit').textContent = '0';
+    document.getElementById('emg-cnt-failed').textContent = '0';
+    document.getElementById('emg-cnt-livedb').textContent = useLiveDb ? '...' : 'متخطّى';
+    document.getElementById('emg-cnt-found').textContent = '0';
+
+    emgBuildShelfMatrix();
+    if (use3dSweep) emgInit3DSweep();
+    emgStartTimer();
+    playEmgTone(520, 0.1, 'triangle', 0.06);
+
+    emgAddLog(`بدء وضع الطوارئ للبحث العميق عن: "${query}" (السرعة: ${speedMode === 'deep' ? 'معمّق' : speedMode === 'fast' ? 'سريع' : 'طبيعي دقيق'})`);
+    emgSetProgress(3, 'جاري تهيئة خريطة المستودع وقواعد البيانات...');
+    await sleep(timing.step);
+    if (!isAlive()) return;
+
+    const activeExact = [];
+    const specialExact = []; // راجع أو غير معلوم
+    const archiveExact = [];
+    const auditHits = [];
+    const failedHits = [];
+    const liveDbExtra = [];
+    const fuzzyHits = []; // { item, sourceLabel, reason, score }
+    const seenExactIds = new Set();
+    const seenFuzzyIds = new Set();
+
+    const updateFoundCounter = () => {
+        const total = activeExact.length + specialExact.length + archiveExact.length + auditHits.length + failedHits.length + liveDbExtra.length + fuzzyHits.length;
+        document.getElementById('emg-cnt-found').textContent = String(total);
+    };
+
+    // ─── المرحلة 1: مسح جميع الرفوف والطوابق واحداً تلو الآخر ───
+    emgSetStage('shelves', 'active', `جاري فحص ${ALL_SHELVES.length} طابقاً...`);
+    for (let i = 0; i < ALL_SHELVES.length; i++) {
+        if (!isAlive()) return;
+        const sh = ALL_SHELVES[i];
+        const tile = emgShelfMatrix.querySelector(`[data-emg-tile="${sh}"]`);
+        if (tile) tile.classList.add('scanning');
+        if (use3dSweep) emgMove3DSweepToShelf(sh, false);
+
+        const shelfItems = shipments.filter(s => s.shelf_id === sh);
+        let shelfExactFound = 0;
+        let shelfFuzzyFound = 0;
+
+        shelfItems.forEach(item => {
+            const match = emgEvaluateShipmentMatch(item, query, allowFuzzy);
+            if (!match) return;
+            if (match.type === 'exact') {
+                if (!seenExactIds.has(item.id)) {
+                    seenExactIds.add(item.id);
+                    activeExact.push({ item, match });
+                    shelfExactFound++;
+                }
+            } else if (!seenExactIds.has(item.id) && !seenFuzzyIds.has(item.id)) {
+                seenFuzzyIds.add(item.id);
+                fuzzyHits.push({ item, sourceLabel: `موجودة بالمخزن (طابق ${sh})`, reason: match.reason, score: match.score });
+                shelfFuzzyFound++;
+            }
+        });
+
+        emgSetProgress(5 + ((i + 1) / ALL_SHELVES.length) * 35, `جاري فحص الطابق ${sh} (${i + 1} من ${ALL_SHELVES.length}) — ${shelfItems.length} طرد...`);
+        document.getElementById('emg-cnt-shelves').textContent = `${i + 1} / ${ALL_SHELVES.length}`;
+
+        await sleep(timing.shelf);
+        if (!isAlive()) return;
+
+        if (tile) {
+            tile.classList.remove('scanning');
+            if (shelfExactFound > 0) {
+                tile.classList.add('hit');
+                tile.title = `وُجدت ${shelfExactFound} نتيجة مطابقة في ${sh}`;
+                if (use3dSweep) emgMove3DSweepToShelf(sh, true);
+                emgAddLog(`🎯 تم العثور على ${shelfExactFound} تطابق مباشر في الطابق ${sh}!`, 'hit');
+                playEmgTone(880, 0.12, 'triangle', 0.06);
+            } else if (shelfFuzzyFound > 0) {
+                tile.classList.add('fuzzy-hit');
+                tile.title = `نتائج شبيهة (${shelfFuzzyFound}) في ${sh}`;
+                emgAddLog(`⚠️ عُثر على ${shelfFuzzyFound} نتيجة شبيهة في الطابق ${sh}.`, 'warn');
+            } else {
+                tile.classList.add('clear');
+            }
+        }
+        updateFoundCounter();
+    }
+    emgSetStage('shelves', activeExact.length ? 'hit' : 'clear', activeExact.length ? `عُثر على ${activeExact.length} طرد` : `خالٍ (${ALL_SHELVES.length} طابق)`);
+
+    // ─── المرحلة 2: فحص خاص للطرود الراجعة وغير المعلومة ───
+    emgSetStage('special', 'active', 'جاري تدقيق الراجعة وغير المعلومة...');
+    emgSetProgress(44, 'جاري التدقيق الخاص في قسم الطرود الراجعة وغير المعلومة...');
+    const specialPool = shipments.filter(s =>
+        s.packaging_type === 'راجع' ||
+        (s.notes && (s.notes.includes('راجع') || s.notes.includes('غير معلوم'))) ||
+        String(s.tracking_number || '').startsWith('UNKNOWN-') ||
+        String(s.tracking_number || '').startsWith('RETURN-')
+    );
+    await sleep(timing.stage);
+    if (!isAlive()) return;
+
+    specialPool.forEach(item => {
+        const match = emgEvaluateShipmentMatch(item, query, allowFuzzy);
+        if (match && match.type === 'exact') {
+            specialExact.push({ item, match });
+        }
+    });
+    if (specialExact.length) {
+        emgAddLog(`↩️ عُثر على ${specialExact.length} طرد ضمن الراجعة أو غير المعلومة!`, 'hit');
+        playEmgTone(780, 0.1, 'triangle', 0.05);
+    } else {
+        emgAddLog(`✓ تم فحص ${specialPool.length} طرد راجع/غير معلوم — لا توجد مطابقة.`);
+    }
+    emgSetStage('special', specialExact.length ? 'hit' : 'clear', specialExact.length ? `عُثر على ${specialExact.length}` : `خالٍ (${specialPool.length})`);
+    updateFoundCounter();
+
+    // ─── المرحلة 3: فحص أرشيف المُسلّمة بالكامل ───
+    emgSetStage('archive', 'active', `جاري فحص ${archive.length} طرد مُسلّم...`);
+    emgSetProgress(55, `جاري البحث العميق في أرشيف المُسلّمة (${archive.length} طرد)...`);
+    await sleep(timing.stage);
+    if (!isAlive()) return;
+
+    let archChecked = 0;
+    for (const item of archive) {
+        archChecked++;
+        const match = emgEvaluateShipmentMatch(item, query, allowFuzzy);
+        if (match) {
+            if (match.type === 'exact') {
+                seenExactIds.add(item.id);
+                archiveExact.push({ item, match });
+            } else if (!seenFuzzyIds.has(item.id)) {
+                seenFuzzyIds.add(item.id);
+                fuzzyHits.push({ item, sourceLabel: `أرشيف المُسلّمة (كان في ${item.shelf_id || '-'})`, reason: match.reason, score: match.score });
+            }
+        }
+    }
+    document.getElementById('emg-cnt-archive').textContent = String(archChecked);
+    if (archiveExact.length) {
+        emgAddLog(`📁 تم العثور على ${archiveExact.length} طرد داخل أرشيف المُسلّمة!`, 'hit');
+        playEmgTone(920, 0.12, 'sine', 0.06);
+    } else {
+        emgAddLog(`✓ تم فحص ${archChecked} سجل في الأرشيف — لا توجد مطابقة مباشرة.`);
+    }
+    emgSetStage('archive', archiveExact.length ? 'hit' : 'clear', archiveExact.length ? `مُسلّمة (${archiveExact.length})` : `خالٍ (${archChecked})`);
+    updateFoundCounter();
+
+    // ─── المرحلة 4: فحص سجل الحركات الشامل (شاملاً قبل/بعد والمحذوفة) ───
+    emgSetStage('audit', 'active', `جاري تدقيق ${auditLogs.length} حركة...`);
+    emgSetProgress(69, `جاري فحص سجل الحركات ولقطات (قبل ← بعد) في ${auditLogs.length} حركة...`);
+    await sleep(timing.stage);
+    if (!isAlive()) return;
+
+    auditLogs.forEach(log => {
+        const hit = emgEvaluateAuditMatch(log, query, allowFuzzy);
+        if (hit) auditHits.push({ log, reason: hit.reason });
+    });
+    document.getElementById('emg-cnt-audit').textContent = String(auditLogs.length);
+    if (auditHits.length) {
+        emgAddLog(`📜 عُثر على ${auditHits.length} أثر/حركة في سجل الحركات (Audit Log)!`, 'hit');
+        playEmgTone(740, 0.09, 'sine', 0.05);
+    } else {
+        emgAddLog(`✓ تم تدقيق ${auditLogs.length} حركة في السجل المحلي — لا توجد آثار.`);
+    }
+    emgSetStage('audit', auditHits.length ? 'hit' : 'clear', auditHits.length ? `عُثر على ${auditHits.length} أثر` : `خالٍ (${auditLogs.length})`);
+    updateFoundCounter();
+
+    // ─── المرحلة 5: فحص قائمة الشحنات الفاشلة المحلية (IndexedDB) ───
+    emgSetStage('failed', 'active', `جاري فحص ${failedQueue.length} صورة فاشلة...`);
+    emgSetProgress(81, `جاري فحص قائمة الشحنات الفاشلة (${failedQueue.length} صورة)...`);
+    await sleep(timing.stage);
+    if (!isAlive()) return;
+
+    const qLow = emgNormalizeDigits(query).toLowerCase();
+    failedQueue.forEach(f => {
+        const blobTxt = [
+            f.fileName, f.shelfId, f.reason,
+            f.partial?.tracking_number, f.partial?.pkg_code,
+            f.partial?.client_code, f.partial?.client_name
+        ].filter(Boolean).join(' ');
+        if (emgNormalizeDigits(blobTxt).toLowerCase().includes(qLow)) {
+            failedHits.push(f);
+        }
+    });
+    document.getElementById('emg-cnt-failed').textContent = String(failedQueue.length);
+    if (failedHits.length) {
+        emgAddLog(`❗ عُثر على ${failedHits.length} صورة مطابقة داخل الشحنات الفاشلة!`, 'warn');
+    } else {
+        emgAddLog(`✓ تم فحص ${failedQueue.length} عنصر في الشحنات الفاشلة — لا يوجد تطابق.`);
+    }
+    emgSetStage('failed', failedHits.length ? 'hit' : 'clear', failedHits.length ? `عُثر على ${failedHits.length}` : `خالٍ (${failedQueue.length})`);
+    updateFoundCounter();
+
+    // ─── المرحلة 6: الاستعلام المباشر من خادم Supabase + التحقق من السجلات القديمة ───
+    const serverAuditExtra = [];
+    if (useLiveDb) {
+        emgSetStage('livedb', 'active', 'استعلام حي من Supabase...');
+        emgSetProgress(92, 'جاري الاستعلام المباشر من قاعدة بيانات Supabase (بما فيها السجلات الأقدم من الذاكرة)...');
+        await sleep(timing.step);
+        if (!isAlive()) return;
+
+        const safeQ = emgNormalizeDigits(query).replace(/[,()%*\\'"]/g, '').trim();
+        let dbStateLabel = 'متطابق';
+        if (safeQ.length >= 2) {
+            try {
+                const [shipRes, audRes] = await Promise.all([
+                    supabaseClient
+                        .from('shipments')
+                        .select('*')
+                        .or(`tracking_number.ilike.%${safeQ}%,pkg_code.ilike.%${safeQ}%,client_code.ilike.%${safeQ}%,client_name.ilike.%${safeQ}%,notes.ilike.%${safeQ}%`)
+                        .limit(50),
+                    supabaseClient
+                        .from('audit_logs')
+                        .select('*')
+                        .or(`tracking_number.ilike.%${safeQ}%,pkg_code.ilike.%${safeQ}%,client_code.ilike.%${safeQ}%,client_name.ilike.%${safeQ}%,details.ilike.%${safeQ}%`)
+                        .order('created_at', { ascending: false })
+                        .limit(50)
+                ]);
+
+                if (shipRes.data && shipRes.data.length) {
+                    shipRes.data.forEach(row => {
+                        if (!seenExactIds.has(row.id)) {
+                            seenExactIds.add(row.id);
+                            liveDbExtra.push(row);
+                        }
+                    });
+                }
+                const localLogIds = new Set(auditHits.map(h => h.log.id));
+                if (audRes.data && audRes.data.length) {
+                    audRes.data.forEach(row => {
+                        if (!localLogIds.has(row.id)) {
+                            serverAuditExtra.push(row);
+                            auditHits.push({ log: row, reason: 'اكتُشفت مباشرة من أرشيف السيرفر (أقدم من الذاكرة المحلية)' });
+                        }
+                    });
+                }
+
+                dbStateLabel = (liveDbExtra.length || serverAuditExtra.length)
+                    ? `+${liveDbExtra.length + serverAuditExtra.length} جديد`
+                    : 'متزامن ✓';
+                document.getElementById('emg-cnt-livedb').textContent = dbStateLabel;
+                emgAddLog(
+                    (liveDbExtra.length || serverAuditExtra.length)
+                        ? `🗄️ اكتشف الاستعلام المباشر ${liveDbExtra.length} شحنة و ${serverAuditExtra.length} حركة إضافية على السيرفر!`
+                        : '✓ الاستعلام المباشر من Supabase اكتمل — الذاكرة متزامنة تماماً.',
+                    (liveDbExtra.length || serverAuditExtra.length) ? 'hit' : ''
+                );
+            } catch (err) {
+                document.getElementById('emg-cnt-livedb').textContent = 'خطأ شبكة';
+                emgAddLog(`⚠️ تعذر إكمال الاستعلام المباشر من السيرفر: ${err.message || err}`, 'err');
+            }
+        } else {
+            document.getElementById('emg-cnt-livedb').textContent = 'قصير جداً';
+            emgAddLog('تم تخطي الاستعلام النصي الواسع على السيرفر لقِصر عبارة البحث.', 'warn');
+        }
+        emgSetStage('livedb', (liveDbExtra.length || serverAuditExtra.length || fuzzyHits.length) ? 'hit' : 'clear',
+            (liveDbExtra.length || fuzzyHits.length) ? `${liveDbExtra.length} سيرفر | ${fuzzyHits.length} شبيه` : 'اكتمل ✓');
+    } else {
+        emgSetStage('livedb', 'clear', allowFuzzy ? `شبيهات: ${fuzzyHits.length}` : 'متخطّى');
+    }
+
+    if (!isAlive()) return;
+    emgStopTimer();
+    emgIsRunning = false;
+    emgSirenIcon?.classList.remove('scanning');
+    emgStartBtn?.classList.remove('hidden');
+    emgStopBtn?.classList.add('hidden');
+    emgResetBtn?.classList.remove('hidden');
+    emgQueryInput.disabled = false;
+    updateFoundCounter();
+
+    const elapsedSec = ((Date.now() - emgScanStartTime) / 1000).toFixed(1);
+    const hasExactFound = activeExact.length > 0 || archiveExact.length > 0 || liveDbExtra.length > 0;
+    const hasAnyTrace = hasExactFound || auditHits.length > 0 || failedHits.length > 0 || fuzzyHits.length > 0;
+
+    emgRadarDot?.classList.add(hasAnyTrace ? 'done-ok' : 'done-miss');
+    emgSetProgress(100, hasExactFound
+        ? `✅ اكتمل الفحص الشامل خلال ${elapsedSec} ثانية — تم العثور على الشحنة!`
+        : hasAnyTrace
+            ? `⚠️ اكتمل الفحص خلال ${elapsedSec} ثانية — عُثر على آثار أو نتائج قريبة.`
+            : `❌ اكتمل الفحص خلال ${elapsedSec} ثانية — لم يُعثر على أي أثر في النظام.`);
+
+    if (hasExactFound) {
+        playEmgTone(784, 0.1, 'triangle', 0.06);
+        setTimeout(() => playEmgTone(1046, 0.18, 'triangle', 0.06), 120);
+    } else if (hasAnyTrace) {
+        playEmgTone(580, 0.14, 'triangle', 0.05);
+    } else {
+        playEmgTone(300, 0.18, 'sawtooth', 0.04);
+        setTimeout(() => playEmgTone(240, 0.24, 'sawtooth', 0.04), 190);
+    }
+
+    // بناء وترتيب النتائج النهائية
+    emgLastAuditHits = auditHits.map(x => x.log);
+    fuzzyHits.sort((a, b) => b.score - a.score);
+
+    let verdictCls = 'missing';
+    let verdictTitle = '❌ لم يتم العثور على أي أثر لهذه الشحنة داخل النظام';
+    let verdictDesc = `تم مسح جميع الطوابق (${ALL_SHELVES.length})، قسم الراجعة وغير المعلومة، أرشيف المُسلّمة (${archive.length})، سجل الحركات (${auditLogs.length})، والشحنات الفاشلة (${failedQueue.length}) بدون أي تطابق. تحقق من صحة رقم التتبع أو قد تكون الشحنة لم تُدخل للنظام أصلاً.`;
+
+    if (activeExact.length > 0) {
+        const shelvesList = [...new Set(activeExact.map(x => x.item.shelf_id))];
+        verdictCls = 'found';
+        verdictTitle = `🎯 تم العثور على الشحنة فعلياً داخل المستودع! (${activeExact.length} طرد)`;
+        verdictDesc = `موجودة حالياً على الطوابق: ${shelvesList.join(' ، ')}${archiveExact.length ? ` (وتوجد أيضاً ${archiveExact.length} قطعة مسلّمة في الأرشيف)` : ''}.`;
+    } else if (archiveExact.length > 0) {
+        verdictCls = 'found';
+        verdictTitle = `📁 الشحنة ليست على الرفوف لأنها مُسلّمة بالفعل! (${archiveExact.length} طرد في الأرشيف)`;
+        verdictDesc = `آخر تسليم مسجّل بتاريخ: ${formatDateExact(archiveExact[0].item.delivered_at)} — كانت في طابق: ${archiveExact[0].item.shelf_id || '-'}.`;
+    } else if (liveDbExtra.length > 0) {
+        verdictCls = 'found';
+        verdictTitle = `🗄️ تم العثور على ${liveDbExtra.length} سجل مباشر على سيرفر Supabase!`;
+        verdictDesc = 'كانت خارج الذاكرة المحلية الحالية — يمكنك تحديث البيانات من قاعدة البيانات لعرضها في مكانها.';
+    } else if (auditHits.length > 0 || failedHits.length > 0 || fuzzyHits.length > 0) {
+        verdictCls = 'partial';
+        verdictTitle = '⚠️ لم تُوجد مطابقة تامة حالياً — لكن عُثر على آثار أو نتائج قريبة!';
+        verdictDesc = `راجع الأقسام بالأسفل: ${auditHits.length} حركة في السجل (ربما حُذفت أو عُدّل رقمها)، ${failedHits.length} عنصر في الفاشلة، و ${fuzzyHits.length} شحنة قريبة/شبيهة.`;
+    }
+
+    emgVerdictBanner.className = `emg-verdict-banner ${verdictCls}`;
+    emgVerdictBanner.innerHTML = `<h3>${escHtml(verdictTitle)}</h3><p>${escHtml(verdictDesc)}</p>`;
+
+    emgSummaryKpis.innerHTML = `
+        <div class="emg-kpi-box ${activeExact.length ? 'has-hit' : ''}"><span>على الرفوف الآن</span><strong>${activeExact.length}</strong></div>
+        <div class="emg-kpi-box ${specialExact.length ? 'has-warn' : ''}"><span>راجع / غير معلوم</span><strong>${specialExact.length}</strong></div>
+        <div class="emg-kpi-box ${archiveExact.length ? 'has-hit' : ''}"><span>أرشيف المُسلّمة</span><strong>${archiveExact.length}</strong></div>
+        <div class="emg-kpi-box ${auditHits.length ? 'has-warn' : ''}"><span>سجل الحركات</span><strong>${auditHits.length}</strong></div>
+        <div class="emg-kpi-box ${failedHits.length ? 'has-warn' : ''}"><span>الشحنات الفاشلة</span><strong>${failedHits.length}</strong></div>
+        <div class="emg-kpi-box ${fuzzyHits.length ? 'has-warn' : ''}"><span>شبيهات (إملائية)</span><strong>${fuzzyHits.length}</strong></div>
+    `;
+
+    const sectionsHtml = [];
+
+    // 1. الرفوف النشطة
+    sectionsHtml.push(`
+        <div class="emg-section-box">
+            <div class="emg-section-head"><h4>📦 1. الشحنات الموجودة حالياً على الرفوف (${activeExact.length})</h4></div>
+            ${activeExact.length
+                ? `<div class="shipments-list">${activeExact.map(x => emgRenderShipmentCard(x.item, 'موجودة بالمخزن', 'badge-success', x.match.reason)).join('')}</div>`
+                : '<div class="emg-empty-note">لا توجد مطابقة مباشرة على أي رف من الرفوف الحالية.</div>'}
+        </div>
+    `);
+
+    // 2. إضافات السيرفر المباشر (إن وُجدت)
+    if (liveDbExtra.length > 0) {
+        sectionsHtml.push(`
+            <div class="emg-section-box" style="border-right:4px solid #2563eb;">
+                <div class="emg-section-head"><h4>🗄️ اكتُشفت مباشرة على سيرفر Supabase (${liveDbExtra.length})</h4></div>
+                <div class="shipments-list">${liveDbExtra.map(item => emgRenderShipmentCard(item, item.status === 'delivered' ? 'أرشيف (سيرفر)' : 'مخزن (سيرفر)', 'badge-warning', 'استعلام حي من القاعدة')).join('')}</div>
+            </div>
+        `);
+    }
+
+    // 3. راجع أو غير معلوم
+    if (specialExact.length > 0) {
+        sectionsHtml.push(`
+            <div class="emg-section-box" style="border-right:4px solid #d97706;">
+                <div class="emg-section-head"><h4>↩️ 2. تنبيه: ضمن قسم الراجعة أو غير المعلومة (${specialExact.length})</h4></div>
+                <div class="shipments-list">${specialExact.map(x => emgRenderShipmentCard(x.item, 'راجع / غير معلوم', 'badge-returned', x.match.reason)).join('')}</div>
+            </div>
+        `);
+    }
+
+    // 4. أرشيف المُسلّمة
+    sectionsHtml.push(`
+        <div class="emg-section-box">
+            <div class="emg-section-head"><h4>📁 3. أرشيف الشحنات المُسلّمة (${archiveExact.length})</h4></div>
+            ${archiveExact.length
+                ? `<div class="shipments-list">${archiveExact.map(x => emgRenderShipmentCard(x.item, 'مُسلّمة (الأرشيف)', 'badge', x.match.reason)).join('')}</div>`
+                : '<div class="emg-empty-note">لا توجد مطابقة داخل أرشيف الشحنات المُسلّمة.</div>'}
+        </div>
+    `);
+
+    // 5. سجل الحركات الشامل
+    sectionsHtml.push(`
+        <div class="emg-section-box">
+            <div class="emg-section-head"><h4>📜 4. آثار الشحنة في سجل الحركات الشامل (${auditHits.length})</h4></div>
+            ${auditHits.length
+                ? `<div class="audit-list">${auditHits.map((h, idx) => {
+                    const log = h.log;
+                    const m = extractAuditMeta(log);
+                    return `
+                        <div class="audit-item">
+                            <div class="audit-info">
+                                <div style="display:flex;flex-wrap:wrap;align-items:center;gap:5px;">
+                                    <span class="audit-tag tag-${log.action_type}">${escHtml(log.action_type)}</span>
+                                    <span class="badge-actor">👤 ${escHtml(m.actor)}</span>
+                                    <span class="emg-match-reason">${escHtml(h.reason)}</span>
+                                    <strong>${escHtml(log.pkg_code || log.tracking_number || '-')}</strong>
+                                </div>
+                                <div class="audit-meta-chips">
+                                    ${log.from_shelf ? `<span class="spec-chip">من: ${escHtml(log.from_shelf)}</span>` : ''}
+                                    ${log.to_shelf ? `<span class="spec-chip">إلى: ${escHtml(log.to_shelf)}</span>` : ''}
+                                    <span class="spec-chip">${escHtml(m.source)}</span>
+                                </div>
+                                <div class="shipment-meta">${escHtml(m.cleanDetails || '-')}</div>
+                            </div>
+                            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px;">
+                                <div class="audit-time">${formatDateExact(log.created_at)}</div>
+                                <button type="button" class="btn-forensic" data-emg-log="${idx}">🔍 التفاصيل الدقيقة</button>
+                            </div>
+                        </div>
+                    `;
+                }).join('')}</div>`
+                : '<div class="emg-empty-note">لا توجد أي حركات مسجّلة تخص هذا الرقم في سجل الحركات.</div>'}
+        </div>
+    `);
+
+    // 6. الشحنات الفاشلة المحلية
+    sectionsHtml.push(`
+        <div class="emg-section-box">
+            <div class="emg-section-head">
+                <h4>❗ 5. قائمة الشحنات الفاشلة (${failedHits.length})</h4>
+                ${failedHits.length ? '<button type="button" class="btn btn-warning" data-emg-open-failed="1">فتح قائمة الفاشلة</button>' : ''}
+            </div>
+            ${failedHits.length
+                ? `<div class="failed-list">${failedHits.map(f => `
+                    <div class="failed-card">
+                        ${f.previewUrl ? `<img src="${f.previewUrl}" class="failed-thumb" alt="failed">` : '<div class="failed-thumb" style="display:flex;align-items:center;justify-content:center;color:#94a3b8;">صورة</div>'}
+                        <div class="failed-info">
+                            <strong>${escHtml(f.fileName || 'صورة ستيكر')} — طابق مقترح: ${escHtml(f.shelfId || '-')}</strong>
+                            <div class="failed-reason">${escHtml(f.reason || 'فشل تحليل/حفظ')}</div>
+                            <div class="shipment-meta">تتبع مقروء جزئياً: ${escHtml(f.partial?.tracking_number || '-')} | عميل: ${escHtml(f.partial?.client_name || '-')}</div>
+                        </div>
+                    </div>`).join('')}</div>`
+                : '<div class="emg-empty-note">لا توجد صور مطابقة في قائمة الشحنات الفاشلة على هذا الجهاز.</div>'}
+        </div>
+    `);
+
+    // 7. النتائج القريبة والشبيهة (Fuzzy)
+    if (allowFuzzy) {
+        sectionsHtml.push(`
+            <div class="emg-section-box">
+                <div class="emg-section-head"><h4>🔎 6. تطابقات قريبة وشبيهة / أخطاء إملائية محتملة (${fuzzyHits.length})</h4></div>
+                ${fuzzyHits.length
+                    ? `<div class="shipments-list">${fuzzyHits.map(x => emgRenderShipmentCard(x.item, x.sourceLabel, 'badge-warning', x.reason)).join('')}</div>`
+                    : '<div class="emg-empty-note">لم تُكتشف أرقام أو رموز شبيهة قريبة من عبارة البحث.</div>'}
+            </div>
+        `);
+    }
+
+    emgResultsSections.innerHTML = sectionsHtml.join('');
+    emgResultsPanel.classList.remove('hidden');
+    emgCopyReportBtn?.classList.remove('hidden');
+    emgPrintReportBtn?.classList.remove('hidden');
+
+    // تجهيز النص الكامل للنسخ والتقرير الرسمي
+    emgLastResultData = {
+        query, elapsedSec, verdictTitle, verdictDesc,
+        activeExact, specialExact, archiveExact, auditHits, failedHits, liveDbExtra, fuzzyHits
+    };
+    emgLastReportText = [
+        `=== تقرير فحص وضع الطوارئ — الوسام إكسبريس ===`,
+        `العبارة المفحوصة: ${query}`,
+        `تاريخ الفحص: ${formatDateExact(new Date().toISOString())} | المدة: ${elapsedSec} ثانية`,
+        `الفاحص: ${currentUser?.display_name || 'النظام'}`,
+        `النتيجة: ${verdictTitle}`,
+        `${verdictDesc}`,
+        `-------------------------------------------`,
+        `• على الرفوف الحالية: ${activeExact.length}`,
+        `• راجع / غير معلوم: ${specialExact.length}`,
+        `• أرشيف المُسلّمة: ${archiveExact.length}`,
+        `• سجل الحركات: ${auditHits.length}`,
+        `• الشحنات الفاشلة: ${failedHits.length}`,
+        `• إضافات السيرفر المباشر: ${liveDbExtra.length}`,
+        `• نتائج قريبة/شبيهة: ${fuzzyHits.length}`,
+        ...(activeExact.length ? ['', '--- تفاصيل الرفوف الحالية ---', ...activeExact.map(x => `- ${x.item.pkg_code || x.item.tracking_number} | طابق ${x.item.shelf_id} | ${x.item.client_name || '-'}`)] : []),
+        ...(archiveExact.length ? ['', '--- تفاصيل الأرشيف ---', ...archiveExact.map(x => `- ${x.item.pkg_code || x.item.tracking_number} | سُلّمت: ${formatDateExact(x.item.delivered_at)} | كانت في ${x.item.shelf_id || '-'}`)] : []),
+        ...(auditHits.length ? ['', '--- أحدث آثار سجل الحركات ---', ...auditHits.slice(0, 15).map(h => `- [${formatDateExact(h.log.created_at)}] ${h.log.action_type} — ${extractAuditMeta(h.log).actor}: ${extractAuditMeta(h.log).cleanDetails}`)] : [])
+    ].join('\n');
+
+    // توثيق عملية الطوارئ نفسها في سجل الحركات
+    logAudit('فحص طوارئ', {
+        tracking_number: query,
+        source: 'وضع الطوارئ (فحص شامل)',
+        details: `فحص طوارئ عن "${query}" (${elapsedSec} ث) — الرفوف: ${activeExact.length} | الأرشيف: ${archiveExact.length} | السجل: ${auditHits.length} | الفاشلة: ${failedHits.length} | شبيهات: ${fuzzyHits.length}`,
+        extra: {
+            query, elapsed_sec: Number(elapsedSec),
+            counts: {
+                active: activeExact.length, special: specialExact.length, archive: archiveExact.length,
+                audit: auditHits.length, failed: failedHits.length, live_db_extra: liveDbExtra.length, fuzzy: fuzzyHits.length
+            }
+        }
+    });
+}
+
+emgSearchForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    runEmergencyDeepScan(emgQueryInput.value);
+});
+
+// تفاعلات النقر داخل نتائج الطوارئ وخريطة الرفوف
+emergencyModal?.addEventListener('click', (e) => {
+    if (e.target === emergencyModal) {
+        emgRunToken++;
+        emgIsRunning = false;
+        emgStopTimer();
+        emgClear3DSweep();
+        emgSirenIcon?.classList.remove('scanning');
+        emergencyModal.classList.add('hidden');
+        return;
+    }
+
+    const tile = e.target.closest('.emg-tile.hit, .emg-tile.fuzzy-hit');
+    if (tile) {
+        const sh = tile.dataset.emgTile;
+        if (sh) {
+            focusOnShelf(sh);
+            openShelfDrawer(sh);
+        }
+        return;
+    }
+
+    const jumpBtn = e.target.closest('button[data-emg-jump-shelf]');
+    if (jumpBtn) {
+        emergencyModal.classList.add('hidden');
+        emgClear3DSweep();
+        searchInput.value = jumpBtn.dataset.emgJumpTrk || '';
+        searchInput.dispatchEvent(new Event('input'));
+        focusOnShelf(jumpBtn.dataset.emgJumpShelf);
+        openShelfDrawer(jumpBtn.dataset.emgJumpShelf);
+        return;
+    }
+
+    const archBtn = e.target.closest('button[data-emg-open-archive]');
+    if (archBtn) {
+        emergencyModal.classList.add('hidden');
+        emgClear3DSweep();
+        archiveSearchInput.value = archBtn.dataset.emgOpenArchive || '';
+        renderArchiveList();
+        archiveModal.classList.remove('hidden');
+        return;
+    }
+
+    const logBtn = e.target.closest('button[data-emg-log]');
+    if (logBtn) {
+        const log = emgLastAuditHits[Number(logBtn.dataset.emgLog)];
+        if (log) openAuditLogForensic(log);
+        return;
+    }
+
+    const waBtn = e.target.closest('button[data-emg-wa]');
+    if (waBtn) {
+        const id = waBtn.dataset.emgWa;
+        const item = shipments.find(s => s.id === id) || archive.find(a => a.id === id);
+        if (item) copyWhatsAppMessage([item], item.client_name, item.client_code);
+        return;
+    }
+
+    const failBtn = e.target.closest('button[data-emg-open-failed]');
+    if (failBtn) {
+        emergencyModal.classList.add('hidden');
+        emgClear3DSweep();
+        document.getElementById('open-failed-btn')?.click();
+    }
+});
+
+// نسخ التقرير الكامل وطباعته PDF رسمي
+emgCopyReportBtn?.addEventListener('click', async () => {
+    if (!emgLastReportText) return;
+    const ok = await copyTextReliable(emgLastReportText);
+    if (ok) showToast('تم نسخ تقرير فحص الطوارئ الكامل!', 'success');
+});
+
+emgPrintReportBtn?.addEventListener('click', () => {
+    if (!emgLastResultData) return;
+    const d = emgLastResultData;
+    const win = window.open('', '_blank');
+    if (!win) { showToast('اسمح بالنوافذ المنبثقة (Pop-ups) لطباعة التقرير', 'error'); return; }
+
+    const activeRows = d.activeExact.map((x, i) => `<tr><td>${i + 1}</td><td>${escHtml(x.item.shelf_id)}</td><td dir="ltr">${escHtml(x.item.pkg_code || x.item.tracking_number)}</td><td>${escHtml(x.item.client_name || '-')}</td><td>${Number(x.item.weight_kg || 0)} kg</td><td>${escHtml(formatDateExact(x.item.created_at))}</td></tr>`).join('');
+    const archRows = d.archiveExact.map((x, i) => `<tr><td>${i + 1}</td><td>${escHtml(x.item.shelf_id)}</td><td dir="ltr">${escHtml(x.item.pkg_code || x.item.tracking_number)}</td><td>${escHtml(x.item.client_name || '-')}</td><td>${escHtml(formatDateExact(x.item.delivered_at))}</td><td>${escHtml(getDeliveredByActor(x.item) || '-')}</td></tr>`).join('');
+    const audRows = d.auditHits.slice(0, 80).map((h, i) => {
+        const m = extractAuditMeta(h.log);
+        return `<tr><td>${i + 1}</td><td>${escHtml(h.log.action_type)}</td><td>${escHtml(m.actor)}</td><td>${escHtml(h.log.from_shelf || '-')} ← ${escHtml(h.log.to_shelf || '-')}</td><td>${escHtml(m.cleanDetails || '-')}</td><td>${escHtml(formatDateExact(h.log.created_at))}</td></tr>`;
+    }).join('');
+
+    win.document.open();
+    win.document.write(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><title>تقرير فحص الطوارئ — ${escHtml(d.query)}</title>
+    <style>
+        @page { size: A4 landscape; margin: 10mm; }
+        * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+        body { font-family: 'Segoe UI', Tahoma, Arial, sans-serif; color: #0f172a; margin: 0; padding: 14px; }
+        .hdr { background: linear-gradient(135deg, #991b1b, #dc2626); color: #fff; padding: 14px 20px; border-radius: 12px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+        .hdr h1 { margin: 0 0 4px; font-size: 18px; }
+        .verdict { background: #f8fafc; border: 1.5px solid #cbd5e1; border-right: 5px solid #dc2626; padding: 10px 14px; border-radius: 10px; margin-bottom: 12px; }
+        .kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 12px; }
+        .kpi { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 7px; text-align: center; font-size: 11px; }
+        .kpi strong { display: block; font-size: 16px; margin-top: 2px; }
+        h3 { font-size: 13px; color: #1e3a8a; border-bottom: 1.5px solid #cbd5e1; padding-bottom: 4px; margin: 12px 0 6px; }
+        table { width: 100%; border-collapse: collapse; font-size: 10.5px; margin-bottom: 8px; }
+        th { background: #1e293b; color: #fff; padding: 5px; }
+        td { border: 1px solid #e2e8f0; padding: 5px; text-align: center; }
+    </style></head><body>
+    <div class="hdr">
+        <div><h1>🚨 تقرير الفحص الجنائي (وضع الطوارئ) — الوسام إكسبريس</h1><div>العبارة المفحوصة: <strong dir="ltr">${escHtml(d.query)}</strong> | المدة: ${d.elapsedSec} ثانية</div></div>
+        <div style="text-align:left;font-size:11px;">التاريخ: ${escHtml(formatDateExact(new Date().toISOString()))}<br>الفاحص: ${escHtml(currentUser?.display_name || 'المدير')}</div>
+    </div>
+    <div class="verdict"><strong>${escHtml(d.verdictTitle)}</strong><div>${escHtml(d.verdictDesc)}</div></div>
+    <div class="kpis">
+        <div class="kpi">الرفوف الحالية<strong>${d.activeExact.length}</strong></div>
+        <div class="kpi">راجع/غير معلوم<strong>${d.specialExact.length}</strong></div>
+        <div class="kpi">الأرشيف<strong>${d.archiveExact.length}</strong></div>
+        <div class="kpi">سجل الحركات<strong>${d.auditHits.length}</strong></div>
+        <div class="kpi">الفاشلة<strong>${d.failedHits.length}</strong></div>
+        <div class="kpi">شبيهات<strong>${d.fuzzyHits.length}</strong></div>
+    </div>
+    <h3>1. نتائج الرفوف الحالية (${d.activeExact.length})</h3>
+    <table><thead><tr><th>#</th><th>الطابق</th><th>الرمز</th><th>العميل</th><th>الوزن</th><th>تاريخ الإدخال</th></tr></thead><tbody>${activeRows || '<tr><td colspan="6">لا توجد نتائج</td></tr>'}</tbody></table>
+    <h3>2. نتائج أرشيف المُسلّمة (${d.archiveExact.length})</h3>
+    <table><thead><tr><th>#</th><th>الطابق السابق</th><th>الرمز</th><th>العميل</th><th>تاريخ التسليم</th><th>بواسطة</th></tr></thead><tbody>${archRows || '<tr><td colspan="6">لا توجد نتائج</td></tr>'}</tbody></table>
+    <h3>3. آثار الشحنة في سجل الحركات (${d.auditHits.length})</h3>
+    <table><thead><tr><th>#</th><th>الحركة</th><th>الموظف</th><th>المسار</th><th>التفاصيل</th><th>الوقت الدقيق</th></tr></thead><tbody>${audRows || '<tr><td colspan="6">لا توجد آثار</td></tr>'}</tbody></table>
+    <script>setTimeout(() => window.print(), 450);<\/script></body></html>`);
+    win.document.close();
+});
+
+// إغلاق وضع الطوارئ بزر Esc (باحترام أولوية النوافذ الأعلى مثل التفاصيل الدقيقة)
+window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (emergencyModal.classList.contains('hidden')) return;
+    if (typeof dialogModal !== 'undefined' && !dialogModal.classList.contains('hidden')) return;
+    if (typeof photoViewerModal !== 'undefined' && !photoViewerModal.classList.contains('hidden')) return;
+    if (typeof forensicModal !== 'undefined' && !forensicModal.classList.contains('hidden')) return;
+    emgRunToken++;
+    emgIsRunning = false;
+    emgStopTimer();
+    emgClear3DSweep();
+    emgSirenIcon?.classList.remove('scanning');
+    emergencyModal.classList.add('hidden');
+});
+
+// ==========================================
+// 20-B. تصحيح وحماية وضع الطوارئ ضد التعلّق أو التوقف الصامت
+//       (try/catch شامل + فحص 3D آمن + مهلة زمنية لـ Supabase + إصلاح عرض الرقم)
+// ==========================================
+function emgSafeSleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function emgWithTimeout(promise, ms = 8000) {
+    return Promise.race([
+        promise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('انتهت مهلة الاتصال بالسيرفر (8 ثوانٍ)')), ms))
+    ]);
+}
+
+function emgSafeShelfPos(shelfId) {
+    try {
+        if (typeof getShelfWorldPositionSafe === 'function') {
+            const p = getShelfWorldPositionSafe(shelfId);
+            if (p && Number.isFinite(p.x) && Number.isFinite(p.z)) {
+                return new THREE.Vector3(p.x, Number.isFinite(p.y) ? p.y : 1.0, p.z);
+            }
+        }
+        const entry = typeof shelfRegistry !== 'undefined' ? shelfRegistry.get(shelfId) : null;
+        if (!entry) return null;
+        const v = new THREE.Vector3();
+        if (entry.mesh && typeof entry.mesh.getWorldPosition === 'function') {
+            entry.mesh.getWorldPosition(v);
+            if (Number.isFinite(v.x) && Number.isFinite(v.z)) return v;
+        }
+        if (entry.group && typeof entry.group.getWorldPosition === 'function') {
+            entry.group.getWorldPosition(v);
+            if (Number.isFinite(v.x) && Number.isFinite(v.z)) return v;
+        }
+        const raw = entry.position || entry.pos || entry.worldPos || entry;
+        if (Number.isFinite(raw?.x) && Number.isFinite(raw?.z)) {
+            return new THREE.Vector3(raw.x, Number.isFinite(raw.y) ? raw.y : 1.0, raw.z);
+        }
+    } catch (_) {}
+    return null;
+}
+
+function emgSafeMove3DSweep(shelfId, isHit = false) {
+    try {
+        if (!emgSweepGroup || !emgSweepBeacon) return;
+        const pos = emgSafeShelfPos(shelfId);
+        if (!pos) return;
+        emgSweepBeacon.position.set(pos.x, pos.y + 0.15, pos.z);
+        emgSweepBeacon.visible = true;
+        if (isHit) {
+            const hitMarker = new THREE.Mesh(
+                new THREE.SphereGeometry(0.24, 14, 14),
+                new THREE.MeshStandardMaterial({
+                    color: 0x22c55e, emissive: 0x16a34a, emissiveIntensity: 0.9
+                })
+            );
+            hitMarker.position.set(pos.x, pos.y + 0.5, pos.z);
+            emgSweepGroup.add(hitMarker);
+        }
+    } catch (_) {}
+}
+
+function emgSafeAddLogHtml(htmlMsg, cls = '') {
+    if (!emgLiveLog) return;
+    const now = new Date();
+    const stamp = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+    const line = document.createElement('div');
+    line.className = `emg-log-line ${cls}`;
+    line.innerHTML = `<small>${stamp}</small><span>${htmlMsg}</span>`;
+    emgLiveLog.appendChild(line);
+    emgLiveLog.scrollTop = emgLiveLog.scrollHeight;
+}
+
+function emgRestoreIdleControls() {
+    emgStopTimer();
+    emgIsRunning = false;
+    emgSirenIcon?.classList.remove('scanning');
+    emgStartBtn?.classList.remove('hidden');
+    emgStopBtn?.classList.add('hidden');
+    emgResetBtn?.classList.remove('hidden');
+    if (emgQueryInput) emgQueryInput.disabled = false;
+}
+
+async function runEmergencyDeepScanSafe(rawQuery) {
+    const query = String(rawQuery || '').trim();
+    if (!query) return;
+
+    const myToken = ++emgRunToken;
+    const isAlive = () => myToken === emgRunToken;
+
+    try {
+        const shelvesArr = Array.isArray(ALL_SHELVES) && ALL_SHELVES.length ? ALL_SHELVES : [];
+        if (!shelvesArr.length) {
+            showToast('قائمة الرفوف غير جاهزة بعد — انتظر ثانية وحاول مجدداً', 'error');
+            return;
+        }
+
+        const allowFuzzy = document.getElementById('emg-opt-fuzzy')?.checked !== false;
+        const useLiveDb = document.getElementById('emg-opt-livedb')?.checked !== false;
+        let use3dSweep = document.getElementById('emg-opt-3dsweep')?.checked !== false;
+        const speedMode = document.getElementById('emg-scan-speed')?.value || 'normal';
+
+        const timing = speedMode === 'fast'
+            ? { shelf: 26, stage: 280, step: 140 }
+            : speedMode === 'deep'
+                ? { shelf: 130, stage: 900, step: 450 }
+                : { shelf: 70, stage: 550, step: 280 };
+
+        emgIsRunning = true;
+        if (emgQueryInput) emgQueryInput.disabled = true;
+        emgStartBtn?.classList.add('hidden');
+        emgStopBtn?.classList.remove('hidden');
+        emgResetBtn?.classList.add('hidden');
+        emgCopyReportBtn?.classList.add('hidden');
+        emgPrintReportBtn?.classList.add('hidden');
+        emgResultsPanel?.classList.add('hidden');
+        emgProgressPanel?.classList.remove('hidden');
+        emgSirenIcon?.classList.add('scanning');
+        emgRadarDot?.classList.remove('done-ok', 'done-miss');
+        if (emgLiveLog) emgLiveLog.innerHTML = '';
+
+        ['shelves', 'special', 'archive', 'audit', 'failed', 'livedb'].forEach(k => emgSetStage(k, 'wait', 'بانتظار البدء'));
+        const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = String(val); };
+
+        setTxt('emg-cnt-shelves', `0 / ${shelvesArr.length}`);
+        setTxt('emg-cnt-archive', '0');
+        setTxt('emg-cnt-audit', '0');
+        setTxt('emg-cnt-failed', '0');
+        setTxt('emg-cnt-livedb', useLiveDb ? '...' : 'متخطّى');
+        setTxt('emg-cnt-found', '0');
+
+        emgBuildShelfMatrix();
+        if (use3dSweep) {
+            try { emgInit3DSweep(); } catch (_) { use3dSweep = false; }
+        }
+        emgStartTimer();
+        playEmgTone(520, 0.1, 'triangle', 0.06);
+
+        emgSafeAddLogHtml(`بدء وضع الطوارئ للبحث العميق عن: "<bdi dir="ltr">${escHtml(query)}</bdi>" (السرعة: ${speedMode === 'deep' ? 'معمّق' : speedMode === 'fast' ? 'سريع' : 'طبيعي دقيق'})`);
+        emgSetProgress(3, 'جاري تهيئة خريطة المستودع وقواعد البيانات...');
+        await emgSafeSleep(timing.step);
+        if (!isAlive()) return;
+
+        const safeShipments = Array.isArray(shipments) ? shipments : [];
+        const safeArchive = Array.isArray(archive) ? archive : [];
+        const safeAudit = Array.isArray(auditLogs) ? auditLogs : [];
+        const safeFailed = Array.isArray(failedQueue) ? failedQueue : [];
+
+        const activeExact = [];
+        const specialExact = [];
+        const archiveExact = [];
+        const auditHits = [];
+        const failedHits = [];
+        const liveDbExtra = [];
+        const fuzzyHits = [];
+        const seenExactIds = new Set();
+        const seenFuzzyIds = new Set();
+
+        const updateFoundCounter = () => {
+            const total = activeExact.length + specialExact.length + archiveExact.length + auditHits.length + failedHits.length + liveDbExtra.length + fuzzyHits.length;
+            setTxt('emg-cnt-found', total);
+        };
+
+        // ─── المرحلة 1: مسح جميع الرفوف والطوابق ───
+        emgSetStage('shelves', 'active', `جاري فحص ${shelvesArr.length} طابقاً...`);
+        for (let i = 0; i < shelvesArr.length; i++) {
+            if (!isAlive()) return;
+            const sh = shelvesArr[i];
+            const tile = emgShelfMatrix?.querySelector(`[data-emg-tile="${sh}"]`);
+            if (tile) tile.classList.add('scanning');
+            if (use3dSweep) emgSafeMove3DSweep(sh, false);
+
+            const shelfItems = safeShipments.filter(s => s && s.shelf_id === sh);
+            let shelfExactFound = 0;
+            let shelfFuzzyFound = 0;
+
+            for (const item of shelfItems) {
+                try {
+                    const match = emgEvaluateShipmentMatch(item, query, allowFuzzy);
+                    if (!match) continue;
+                    if (match.type === 'exact') {
+                        if (!seenExactIds.has(item.id)) {
+                            seenExactIds.add(item.id);
+                            activeExact.push({ item, match });
+                            shelfExactFound++;
+                        }
+                    } else if (!seenExactIds.has(item.id) && !seenFuzzyIds.has(item.id)) {
+                        seenFuzzyIds.add(item.id);
+                        fuzzyHits.push({ item, sourceLabel: `موجودة بالمخزن (طابق ${sh})`, reason: match.reason, score: match.score });
+                        shelfFuzzyFound++;
+                    }
+                } catch (itemErr) {
+                    emgAddLog(`تخطّي سجل غير قياسي في الطابق ${sh}: ${itemErr.message || itemErr}`, 'warn');
+                }
+            }
+
+            emgSetProgress(5 + ((i + 1) / shelvesArr.length) * 35, `جاري فحص الطابق ${sh} (${i + 1} من ${shelvesArr.length}) — ${shelfItems.length} طرد...`);
+            setTxt('emg-cnt-shelves', `${i + 1} / ${shelvesArr.length}`);
+
+            await emgSafeSleep(timing.shelf);
+            if (!isAlive()) return;
+
+            if (tile) {
+                tile.classList.remove('scanning');
+                if (shelfExactFound > 0) {
+                    tile.classList.add('hit');
+                    tile.title = `وُجدت ${shelfExactFound} نتيجة مطابقة في ${sh}`;
+                    if (use3dSweep) emgSafeMove3DSweep(sh, true);
+                    emgAddLog(`🎯 تم العثور على ${shelfExactFound} تطابق مباشر في الطابق ${sh}!`, 'hit');
+                    playEmgTone(880, 0.12, 'triangle', 0.06);
+                } else if (shelfFuzzyFound > 0) {
+                    tile.classList.add('fuzzy-hit');
+                    tile.title = `نتائج شبيهة (${shelfFuzzyFound}) في ${sh}`;
+                    emgAddLog(`⚠️ عُثر على ${shelfFuzzyFound} نتيجة شبيهة في الطابق ${sh}.`, 'warn');
+                } else {
+                    tile.classList.add('clear');
+                }
+            }
+            updateFoundCounter();
+        }
+        emgSetStage('shelves', activeExact.length ? 'hit' : 'clear', activeExact.length ? `عُثر على ${activeExact.length} طرد` : `خالٍ (${shelvesArr.length} طابق)`);
+
+        // ─── المرحلة 2: فحص الراجعة وغير المعلومة ───
+        emgSetStage('special', 'active', 'جاري تدقيق الراجعة وغير المعلومة...');
+        emgSetProgress(44, 'جاري التدقيق الخاص في قسم الطرود الراجعة وغير المعلومة...');
+        const specialPool = safeShipments.filter(s =>
+            s && (
+                s.packaging_type === 'راجع' ||
+                (s.notes && (s.notes.includes('راجع') || s.notes.includes('غير معلوم'))) ||
+                String(s.tracking_number || '').startsWith('UNKNOWN-') ||
+                String(s.tracking_number || '').startsWith('RETURN-')
+            )
+        );
+        await emgSafeSleep(timing.stage);
+        if (!isAlive()) return;
+
+        specialPool.forEach(item => {
+            try {
+                const match = emgEvaluateShipmentMatch(item, query, allowFuzzy);
+                if (match && match.type === 'exact') specialExact.push({ item, match });
+            } catch (_) {}
+        });
+        if (specialExact.length) {
+            emgAddLog(`↩️ عُثر على ${specialExact.length} طرد ضمن الراجعة أو غير المعلومة!`, 'hit');
+            playEmgTone(780, 0.1, 'triangle', 0.05);
+        } else {
+            emgAddLog(`✓ تم فحص ${specialPool.length} طرد راجع/غير معلوم — لا توجد مطابقة.`);
+        }
+        emgSetStage('special', specialExact.length ? 'hit' : 'clear', specialExact.length ? `عُثر على ${specialExact.length}` : `خالٍ (${specialPool.length})`);
+        updateFoundCounter();
+
+        // ─── المرحلة 3: فحص أرشيف المُسلّمة ───
+        emgSetStage('archive', 'active', `جاري فحص ${safeArchive.length} طرد مُسلّم...`);
+        emgSetProgress(55, `جاري البحث العميق في أرشيف المُسلّمة (${safeArchive.length} طرد)...`);
+        await emgSafeSleep(timing.stage);
+        if (!isAlive()) return;
+
+        let archChecked = 0;
+        for (const item of safeArchive) {
+            archChecked++;
+            try {
+                const match = emgEvaluateShipmentMatch(item, query, allowFuzzy);
+                if (!match) continue;
+                if (match.type === 'exact') {
+                    seenExactIds.add(item.id);
+                    archiveExact.push({ item, match });
+                } else if (!seenFuzzyIds.has(item.id)) {
+                    seenFuzzyIds.add(item.id);
+                    fuzzyHits.push({ item, sourceLabel: `أرشيف المُسلّمة (كان في ${item.shelf_id || '-'})`, reason: match.reason, score: match.score });
+                }
+            } catch (_) {}
+        }
+        setTxt('emg-cnt-archive', archChecked);
+        if (archiveExact.length) {
+            emgAddLog(`📁 تم العثور على ${archiveExact.length} طرد داخل أرشيف المُسلّمة!`, 'hit');
+            playEmgTone(920, 0.12, 'sine', 0.06);
+        } else {
+            emgAddLog(`✓ تم فحص ${archChecked} سجل في الأرشيف — لا توجد مطابقة مباشرة.`);
+        }
+        emgSetStage('archive', archiveExact.length ? 'hit' : 'clear', archiveExact.length ? `مُسلّمة (${archiveExact.length})` : `خالٍ (${archChecked})`);
+        updateFoundCounter();
+
+        // ─── المرحلة 4: فحص سجل الحركات الشامل ───
+        emgSetStage('audit', 'active', `جاري تدقيق ${safeAudit.length} حركة...`);
+        emgSetProgress(69, `جاري فحص سجل الحركات ولقطات (قبل ← بعد) في ${safeAudit.length} حركة...`);
+        await emgSafeSleep(timing.stage);
+        if (!isAlive()) return;
+
+        safeAudit.forEach(log => {
+            try {
+                const hit = emgEvaluateAuditMatch(log, query, allowFuzzy);
+                if (hit) auditHits.push({ log, reason: hit.reason });
+            } catch (_) {}
+        });
+        setTxt('emg-cnt-audit', safeAudit.length);
+        if (auditHits.length) {
+            emgAddLog(`📜 عُثر على ${auditHits.length} أثر/حركة في سجل الحركات (Audit Log)!`, 'hit');
+            playEmgTone(740, 0.09, 'sine', 0.05);
+        } else {
+            emgAddLog(`✓ تم تدقيق ${safeAudit.length} حركة في السجل المحلي — لا توجد آثار.`);
+        }
+        emgSetStage('audit', auditHits.length ? 'hit' : 'clear', auditHits.length ? `عُثر على ${auditHits.length} أثر` : `خالٍ (${safeAudit.length})`);
+        updateFoundCounter();
+
+        // ─── المرحلة 5: الشحنات الفاشلة المحلية ───
+        emgSetStage('failed', 'active', `جاري فحص ${safeFailed.length} صورة فاشلة...`);
+        emgSetProgress(81, `جاري فحص قائمة الشحنات الفاشلة (${safeFailed.length} صورة)...`);
+        await emgSafeSleep(timing.stage);
+        if (!isAlive()) return;
+
+        const qLow = emgNormalizeDigits(query).toLowerCase();
+        safeFailed.forEach(f => {
+            const blobTxt = [
+                f?.fileName, f?.shelfId, f?.reason,
+                f?.partial?.tracking_number, f?.partial?.pkg_code,
+                f?.partial?.client_code, f?.partial?.client_name
+            ].filter(Boolean).join(' ');
+            if (emgNormalizeDigits(blobTxt).toLowerCase().includes(qLow)) {
+                failedHits.push(f);
+            }
+        });
+        setTxt('emg-cnt-failed', safeFailed.length);
+        if (failedHits.length) {
+            emgAddLog(`❗ عُثر على ${failedHits.length} صورة مطابقة داخل الشحنات الفاشلة!`, 'warn');
+        } else {
+            emgAddLog(`✓ تم فحص ${safeFailed.length} عنصر في الشحنات الفاشلة — لا يوجد تطابق.`);
+        }
+        emgSetStage('failed', failedHits.length ? 'hit' : 'clear', failedHits.length ? `عُثر على ${failedHits.length}` : `خالٍ (${safeFailed.length})`);
+        updateFoundCounter();
+
+        // ─── المرحلة 6: الاستعلام المباشر من Supabase (بمهلة أمان 8 ثوانٍ) ───
+        const serverAuditExtra = [];
+        if (useLiveDb) {
+            emgSetStage('livedb', 'active', 'استعلام حي من Supabase...');
+            emgSetProgress(92, 'جاري الاستعلام المباشر من قاعدة بيانات Supabase...');
+            await emgSafeSleep(timing.step);
+            if (!isAlive()) return;
+
+            const safeQ = emgNormalizeDigits(query).replace(/[,()%*\\'"]/g, '').trim();
+            if (safeQ.length >= 2) {
+                try {
+                    const [shipRes, audRes] = await emgWithTimeout(Promise.all([
+                        supabaseClient
+                            .from('shipments')
+                            .select('*')
+                            .or(`tracking_number.ilike.%${safeQ}%,pkg_code.ilike.%${safeQ}%,client_code.ilike.%${safeQ}%,client_name.ilike.%${safeQ}%,notes.ilike.%${safeQ}%`)
+                            .limit(50),
+                        supabaseClient
+                            .from('audit_logs')
+                            .select('*')
+                            .or(`tracking_number.ilike.%${safeQ}%,pkg_code.ilike.%${safeQ}%,client_code.ilike.%${safeQ}%,client_name.ilike.%${safeQ}%,details.ilike.%${safeQ}%`)
+                            .order('created_at', { ascending: false })
+                            .limit(50)
+                    ]), 8000);
+
+                    if (shipRes?.data?.length) {
+                        shipRes.data.forEach(row => {
+                            if (!seenExactIds.has(row.id)) {
+                                seenExactIds.add(row.id);
+                                liveDbExtra.push(row);
+                            }
+                        });
+                    }
+                    const localLogIds = new Set(auditHits.map(h => h.log.id));
+                    if (audRes?.data?.length) {
+                        audRes.data.forEach(row => {
+                            if (!localLogIds.has(row.id)) {
+                                serverAuditExtra.push(row);
+                                auditHits.push({ log: row, reason: 'اكتُشفت مباشرة من أرشيف السيرفر (أقدم من الذاكرة المحلية)' });
+                            }
+                        });
+                    }
+
+                    const dbStateLabel = (liveDbExtra.length || serverAuditExtra.length)
+                        ? `+${liveDbExtra.length + serverAuditExtra.length} جديد`
+                        : 'متزامن ✓';
+                    setTxt('emg-cnt-livedb', dbStateLabel);
+                    emgAddLog(
+                        (liveDbExtra.length || serverAuditExtra.length)
+                            ? `🗄️ اكتشف الاستعلام المباشر ${liveDbExtra.length} شحنة و ${serverAuditExtra.length} حركة إضافية على السيرفر!`
+                            : '✓ الاستعلام المباشر من Supabase اكتمل — الذاكرة متزامنة تماماً.',
+                        (liveDbExtra.length || serverAuditExtra.length) ? 'hit' : ''
+                    );
+                } catch (err) {
+                    setTxt('emg-cnt-livedb', 'انتهت المهلة');
+                    emgAddLog(`⚠️ تعذر إكمال الاستعلام المباشر من السيرفر: ${err.message || err}`, 'err');
+                }
+            } else {
+                setTxt('emg-cnt-livedb', 'قصير جداً');
+                emgAddLog('تم تخطي الاستعلام النصي الواسع على السيرفر لقِصر عبارة البحث.', 'warn');
+            }
+            emgSetStage('livedb', (liveDbExtra.length || serverAuditExtra.length || fuzzyHits.length) ? 'hit' : 'clear',
+                (liveDbExtra.length || fuzzyHits.length) ? `${liveDbExtra.length} سيرفر | ${fuzzyHits.length} شبيه` : 'اكتمل ✓');
+        } else {
+            emgSetStage('livedb', 'clear', allowFuzzy ? `شبيهات: ${fuzzyHits.length}` : 'متخطّى');
+        }
+
+        if (!isAlive()) return;
+        emgRestoreIdleControls();
+        updateFoundCounter();
+
+        const elapsedSec = ((Date.now() - emgScanStartTime) / 1000).toFixed(1);
+        const hasExactFound = activeExact.length > 0 || archiveExact.length > 0 || liveDbExtra.length > 0;
+        const hasAnyTrace = hasExactFound || auditHits.length > 0 || failedHits.length > 0 || fuzzyHits.length > 0;
+
+        emgRadarDot?.classList.add(hasAnyTrace ? 'done-ok' : 'done-miss');
+        emgSetProgress(100, hasExactFound
+            ? `✅ اكتمل الفحص الشامل خلال ${elapsedSec} ثانية — تم العثور على الشحنة!`
+            : hasAnyTrace
+                ? `⚠️ اكتمل الفحص خلال ${elapsedSec} ثانية — عُثر على آثار أو نتائج قريبة.`
+                : `❌ اكتمل الفحص خلال ${elapsedSec} ثانية — لم يُعثر على أي أثر في النظام.`);
+
+        if (hasExactFound) {
+            playEmgTone(784, 0.1, 'triangle', 0.06);
+            setTimeout(() => playEmgTone(1046, 0.18, 'triangle', 0.06), 120);
+        } else if (hasAnyTrace) {
+            playEmgTone(580, 0.14, 'triangle', 0.05);
+        } else {
+            playEmgTone(300, 0.18, 'sawtooth', 0.04);
+            setTimeout(() => playEmgTone(240, 0.24, 'sawtooth', 0.04), 190);
+        }
+
+        emgLastAuditHits = auditHits.map(x => x.log);
+        fuzzyHits.sort((a, b) => b.score - a.score);
+
+        let verdictCls = 'missing';
+        let verdictTitle = '❌ لم يتم العثور على أي أثر لهذه الشحنة داخل النظام';
+        let verdictDesc = `تم مسح جميع الطوابق (${shelvesArr.length})، قسم الراجعة وغير المعلومة، أرشيف المُسلّمة (${safeArchive.length})، سجل الحركات (${safeAudit.length})، والشحنات الفاشلة (${safeFailed.length}) بدون أي تطابق. تحقق من رقم التتبع أو قد تكون الشحنة لم تُدخل للنظام بعد.`;
+
+        if (activeExact.length > 0) {
+            const shelvesList = [...new Set(activeExact.map(x => x.item.shelf_id))];
+            verdictCls = 'found';
+            verdictTitle = `🎯 تم العثور على الشحنة فعلياً داخل المستودع! (${activeExact.length} طرد)`;
+            verdictDesc = `موجودة حالياً على الطوابق: ${shelvesList.join(' ، ')}${archiveExact.length ? ` (وتوجد أيضاً ${archiveExact.length} قطعة مسلّمة في الأرشيف)` : ''}.`;
+        } else if (archiveExact.length > 0) {
+            verdictCls = 'found';
+            verdictTitle = `📁 الشحنة ليست على الرفوف لأنها مُسلّمة بالفعل! (${archiveExact.length} طرد في الأرشيف)`;
+            verdictDesc = `آخر تسليم مسجّل بتاريخ: ${formatDateExact(archiveExact[0].item.delivered_at)} — كانت في طابق: ${archiveExact[0].item.shelf_id || '-'}.`;
+        } else if (liveDbExtra.length > 0) {
+            verdictCls = 'found';
+            verdictTitle = `🗄️ تم العثور على ${liveDbExtra.length} سجل مباشر على سيرفر Supabase!`;
+            verdictDesc = 'كانت خارج الذاكرة المحلية الحالية — يمكنك تحديث البيانات لعرضها في مكانها.';
+        } else if (auditHits.length > 0 || failedHits.length > 0 || fuzzyHits.length > 0) {
+            verdictCls = 'partial';
+            verdictTitle = '⚠️ لم تُوجد مطابقة تامة حالياً — لكن عُثر على آثار أو نتائج قريبة!';
+            verdictDesc = `راجع الأقسام بالأسفل: ${auditHits.length} حركة في السجل، ${failedHits.length} عنصر في الفاشلة، و ${fuzzyHits.length} شحنة قريبة/شبيهة.`;
+        }
+
+        emgVerdictBanner.className = `emg-verdict-banner ${verdictCls}`;
+        emgVerdictBanner.innerHTML = `<h3>${escHtml(verdictTitle)}</h3><p>${escHtml(verdictDesc)}</p>`;
+
+        emgSummaryKpis.innerHTML = `
+            <div class="emg-kpi-box ${activeExact.length ? 'has-hit' : ''}"><span>على الرفوف الآن</span><strong>${activeExact.length}</strong></div>
+            <div class="emg-kpi-box ${specialExact.length ? 'has-warn' : ''}"><span>راجع / غير معلوم</span><strong>${specialExact.length}</strong></div>
+            <div class="emg-kpi-box ${archiveExact.length ? 'has-hit' : ''}"><span>أرشيف المُسلّمة</span><strong>${archiveExact.length}</strong></div>
+            <div class="emg-kpi-box ${auditHits.length ? 'has-warn' : ''}"><span>سجل الحركات</span><strong>${auditHits.length}</strong></div>
+            <div class="emg-kpi-box ${failedHits.length ? 'has-warn' : ''}"><span>الشحنات الفاشلة</span><strong>${failedHits.length}</strong></div>
+            <div class="emg-kpi-box ${fuzzyHits.length ? 'has-warn' : ''}"><span>شبيهات (إملائية)</span><strong>${fuzzyHits.length}</strong></div>
+        `;
+
+        const sectionsHtml = [];
+        sectionsHtml.push(`
+            <div class="emg-section-box">
+                <div class="emg-section-head"><h4>📦 1. الشحنات الموجودة حالياً على الرفوف (${activeExact.length})</h4></div>
+                ${activeExact.length
+                    ? `<div class="shipments-list">${activeExact.map(x => emgRenderShipmentCard(x.item, 'موجودة بالمخزن', 'badge-success', x.match.reason)).join('')}</div>`
+                    : '<div class="emg-empty-note">لا توجد مطابقة مباشرة على أي رف من الرفوف الحالية.</div>'}
+            </div>
+        `);
+
+        if (liveDbExtra.length > 0) {
+            sectionsHtml.push(`
+                <div class="emg-section-box" style="border-right:4px solid #2563eb;">
+                    <div class="emg-section-head"><h4>🗄️ اكتُشفت مباشرة على سيرفر Supabase (${liveDbExtra.length})</h4></div>
+                    <div class="shipments-list">${liveDbExtra.map(item => emgRenderShipmentCard(item, item.status === 'delivered' ? 'أرشيف (سيرفر)' : 'مخزن (سيرفر)', 'badge-warning', 'استعلام حي من القاعدة')).join('')}</div>
+                </div>
+            `);
+        }
+
+        if (specialExact.length > 0) {
+            sectionsHtml.push(`
+                <div class="emg-section-box" style="border-right:4px solid #d97706;">
+                    <div class="emg-section-head"><h4>↩️ 2. تنبيه: ضمن قسم الراجعة أو غير المعلومة (${specialExact.length})</h4></div>
+                    <div class="shipments-list">${specialExact.map(x => emgRenderShipmentCard(x.item, 'راجع / غير معلوم', 'badge-returned', x.match.reason)).join('')}</div>
+                </div>
+            `);
+        }
+
+        sectionsHtml.push(`
+            <div class="emg-section-box">
+                <div class="emg-section-head"><h4>📁 3. أرشيف الشحنات المُسلّمة (${archiveExact.length})</h4></div>
+                ${archiveExact.length
+                    ? `<div class="shipments-list">${archiveExact.map(x => emgRenderShipmentCard(x.item, 'مُسلّمة (الأرشيف)', 'badge', x.match.reason)).join('')}</div>`
+                    : '<div class="emg-empty-note">لا توجد مطابقة داخل أرشيف الشحنات المُسلّمة.</div>'}
+            </div>
+        `);
+
+        sectionsHtml.push(`
+            <div class="emg-section-box">
+                <div class="emg-section-head"><h4>📜 4. آثار الشحنة في سجل الحركات الشامل (${auditHits.length})</h4></div>
+                ${auditHits.length
+                    ? `<div class="audit-list">${auditHits.map((h, idx) => {
+                        const log = h.log;
+                        const m = extractAuditMeta(log);
+                        return `
+                            <div class="audit-item">
+                                <div class="audit-info">
+                                    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:5px;">
+                                        <span class="audit-tag tag-${log.action_type}">${escHtml(log.action_type)}</span>
+                                        <span class="badge-actor">👤 ${escHtml(m.actor)}</span>
+                                        <span class="emg-match-reason">${escHtml(h.reason)}</span>
+                                        <strong>${escHtml(log.pkg_code || log.tracking_number || '-')}</strong>
+                                    </div>
+                                    <div class="audit-meta-chips">
+                                        ${log.from_shelf ? `<span class="spec-chip">من: ${escHtml(log.from_shelf)}</span>` : ''}
+                                        ${log.to_shelf ? `<span class="spec-chip">إلى: ${escHtml(log.to_shelf)}</span>` : ''}
+                                        <span class="spec-chip">${escHtml(m.source)}</span>
+                                    </div>
+                                    <div class="shipment-meta">${escHtml(m.cleanDetails || '-')}</div>
+                                </div>
+                                <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px;">
+                                    <div class="audit-time">${formatDateExact(log.created_at)}</div>
+                                    <button type="button" class="btn-forensic" data-emg-log="${idx}">🔍 التفاصيل الدقيقة</button>
+                                </div>
+                            </div>
+                        `;
+                    }).join('')}</div>`
+                    : '<div class="emg-empty-note">لا توجد أي حركات مسجّلة تخص هذا الرقم في سجل الحركات.</div>'}
+            </div>
+        `);
+
+        sectionsHtml.push(`
+            <div class="emg-section-box">
+                <div class="emg-section-head">
+                    <h4>❗ 5. قائمة الشحنات الفاشلة (${failedHits.length})</h4>
+                    ${failedHits.length ? '<button type="button" class="btn btn-warning" data-emg-open-failed="1">فتح قائمة الفاشلة</button>' : ''}
+                </div>
+                ${failedHits.length
+                    ? `<div class="failed-list">${failedHits.map(f => `
+                        <div class="failed-card">
+                            ${f.previewUrl ? `<img src="${f.previewUrl}" class="failed-thumb" alt="failed">` : '<div class="failed-thumb" style="display:flex;align-items:center;justify-content:center;color:#94a3b8;">صورة</div>'}
+                            <div class="failed-info">
+                                <strong>${escHtml(f.fileName || 'صورة ستيكر')} — طابق مقترح: ${escHtml(f.shelfId || '-')}</strong>
+                                <div class="failed-reason">${escHtml(f.reason || 'فشل تحليل/حفظ')}</div>
+                                <div class="shipment-meta">تتبع مقروء جزئياً: ${escHtml(f.partial?.tracking_number || '-')} | عميل: ${escHtml(f.partial?.client_name || '-')}</div>
+                            </div>
+                        </div>`).join('')}</div>`
+                    : '<div class="emg-empty-note">لا توجد صور مطابقة في قائمة الشحنات الفاشلة على هذا الجهاز.</div>'}
+            </div>
+        `);
+
+        if (allowFuzzy) {
+            sectionsHtml.push(`
+                <div class="emg-section-box">
+                    <div class="emg-section-head"><h4>🔎 6. تطابقات قريبة وشبيهة / أخطاء إملائية محتملة (${fuzzyHits.length})</h4></div>
+                    ${fuzzyHits.length
+                        ? `<div class="shipments-list">${fuzzyHits.map(x => emgRenderShipmentCard(x.item, x.sourceLabel, 'badge-warning', x.reason)).join('')}</div>`
+                        : '<div class="emg-empty-note">لم تُكتشف أرقام أو رموز شبيهة قريبة من عبارة البحث.</div>'}
+                </div>
+            `);
+        }
+
+        emgResultsSections.innerHTML = sectionsHtml.join('');
+        emgResultsPanel.classList.remove('hidden');
+        emgCopyReportBtn?.classList.remove('hidden');
+        emgPrintReportBtn?.classList.remove('hidden');
+
+        emgLastResultData = {
+            query, elapsedSec, verdictTitle, verdictDesc,
+            activeExact, specialExact, archiveExact, auditHits, failedHits, liveDbExtra, fuzzyHits
+        };
+        emgLastReportText = [
+            `=== تقرير فحص وضع الطوارئ — الوسام إكسبريس ===`,
+            `العبارة المفحوصة: ${query}`,
+            `تاريخ الفحص: ${formatDateExact(new Date().toISOString())} | المدة: ${elapsedSec} ثانية`,
+            `الفاحص: ${currentUser?.display_name || 'النظام'}`,
+            `النتيجة: ${verdictTitle}`,
+            `${verdictDesc}`,
+            `-------------------------------------------`,
+            `• على الرفوف الحالية: ${activeExact.length}`,
+            `• راجع / غير معلوم: ${specialExact.length}`,
+            `• أرشيف المُسلّمة: ${archiveExact.length}`,
+            `• سجل الحركات: ${auditHits.length}`,
+            `• الشحنات الفاشلة: ${failedHits.length}`,
+            `• إضافات السيرفر المباشر: ${liveDbExtra.length}`,
+            `• نتائج قريبة/شبيهة: ${fuzzyHits.length}`
+        ].join('\n');
+
+        logAudit('فحص طوارئ', {
+            tracking_number: query,
+            source: 'وضع الطوارئ (فحص شامل)',
+            details: `فحص طوارئ عن "${query}" (${elapsedSec} ث) — الرفوف: ${activeExact.length} | الأرشيف: ${archiveExact.length} | السجل: ${auditHits.length} | الفاشلة: ${failedHits.length} | شبيهات: ${fuzzyHits.length}`
+        });
+    } catch (fatalErr) {
+        console.error('Emergency scan fatal error:', fatalErr);
+        emgRestoreIdleControls();
+        emgRadarDot?.classList.add('done-miss');
+        emgSetProgress(parseInt(emgPctText?.textContent, 10) || 0, `⚠️ تعذّر إكمال الفحص بسبب خطأ: ${fatalErr.message || fatalErr}`);
+        emgAddLog(`❌ خطأ تقني أوقف الفحص: ${fatalErr.message || fatalErr}`, 'err');
+        showToast(`حدث خطأ أثناء الفحص: ${fatalErr.message || fatalErr}`, 'error');
+    }
+}
+
+// اعتراض إرسال النموذج بالطور الأسبق (capture) ليعمل المحرك المحمي فوراً بدون لمس العناصر الأصلية
+emgSearchForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    runEmergencyDeepScanSafe(emgQueryInput?.value || '');
+}, true);
 
 buildEnvironment();
 buildRacks();
